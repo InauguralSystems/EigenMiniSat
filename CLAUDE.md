@@ -190,7 +190,8 @@ The solver doubles as a proof-complexity instrument, because a CDCL refutation
   a ladder that comes back polynomial means the generator or the counters
   are broken, not that the theorem is wrong. That makes the bench
   self-validating in the way a planted fault validates a checker.
-- Measured on this box: pigeonhole resolutions 39 -> 210 -> 1276 -> 12397 for
+- Measured on the worst-case target (ASUS X540NA, 2-core Celeron N3350,
+  4 GB): pigeonhole resolutions 39 -> 210 -> 1276 -> 12397 for
   n = 3..6 (x5.4, x6.1, x9.7, multiplier rising).
 - **Tseitin closed measurements — ALWAYS CITE THE REGIME.** Three regimes
   exist (CURRENT defaults, ALL-OLD, pre-clause_locked) and their counters

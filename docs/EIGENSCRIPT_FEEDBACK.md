@@ -114,7 +114,8 @@ for the same flat clause-store shape. Confirmed with n=5 on v0.23.0
 (2026-07-03, cc9f790): at `--size 3`, helper-call scan overhead has median
 `1.417ms` (range 1.15–1.54) beside `1.981ms` data-shape overhead — roughly
 70% added on top of identical inline access. At `--size 2` the effect is
-below the dev box's ~±1ms noise floor (median `-0.090ms`), so only larger
+below the ~±1ms noise floor on the worst-case target (ASUS X540NA,
+2-core Celeron N3350, 4 GB) (median `-0.090ms`), so only larger
 cases show it; single runs at small sizes are misleading in both directions.
 A standalone 30-line micro-repro (200K-iteration accessor loop) isolates the
 cost at ~185ns per helper call, +44% wall-clock versus the inline loop, with
@@ -127,7 +128,7 @@ Pinned-runtime numbers (v0.24.0, 2026-07-03, n=5 `--storage-bench --size 3`
 against the tagged release build): helper_scan_overhead per case —
 chain-unsat-240 median **0.616ms** (range 0.539–0.691; this case carries the
 signal), grid-unsat-8x8 −0.056, pigeonhole-6-5 −0.088, wide-120-12-60
-+0.001 (all three inside the dev box's noise floor); sum-across-cases
++0.001 (all three inside the worst-case target's noise floor); sum-across-cases
 median 0.456ms (range 0.317–0.527). Helper-mediated watch seeding still
 beats its inline row (summed watch overhead median −0.94ms). Consistent
 with the pre-release measurement of the merged fix (0.536ms) — the
