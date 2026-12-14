@@ -412,7 +412,7 @@ define parse_corpus_manifest_line(raw_line, line_no) as:
     manifest_line is trim of raw_line
     if manifest_line == "":
         return null
-    first is substr of [manifest_line, 0, 1]
+    first is char_at of [manifest_line, 0]
     if first == "#":
         return null
 
