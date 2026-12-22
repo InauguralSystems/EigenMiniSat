@@ -151,6 +151,7 @@ else:
     t0 is monotonic_ns of null
     solving_clauses is parsed.clauses
     elimination_unsat is 0
+    gf2_added is 0
     gf2_rank is 0
     gf2_xors is 0
     if cfg.gf2 != 0:
@@ -165,7 +166,9 @@ else:
             solving_clauses is []
             for original_clause in parsed.clauses:
                 append of [solving_clauses, original_clause]
-            for derived_clause in reduction.derived_clauses:
+            new_clauses is gf2_new_clauses of [parsed.clauses, reduction.derived_clauses]
+            gf2_added is len of new_clauses
+            for derived_clause in new_clauses:
                 append of [solving_clauses, derived_clause]
         print of f"c gf2=on xor_cap={xor_census.cap} xors={xor_census.xor_count} rank={reduction.rank} units={reduction.units} equivalences={reduction.equivalences} xor_clauses={xor_census.covered_clauses} clauses={xor_census.total_clauses} xor_coverage={xor_census.coverage}"
     # Dispatch once. This used to run the scan solver unconditionally and then
@@ -215,9 +218,15 @@ else:
     else:
         print of "s UNSATISFIABLE"
     if cfg.gf2 != 0:
-        certificate is "certified"
-        if elimination_unsat != 0:
+        # "certified" promises a DRAT file that refutes the ORIGINAL CNF, so it
+        # needs a recorded proof and a search that used no added clause.
+        certificate is "none"
+        if result.status == "SAT":
+            certificate is "model-verified"
+        elif elimination_unsat != 0 or gf2_added > 0:
             certificate is "uncertified"
+        elif cfg.solver == "cdcl" and cfg.proof != "":
+            certificate is "certified"
         print of f"c gf2_result xors={gf2_xors} rank={gf2_rank} verdict={result.status} certificate={certificate} wall_ms={ms}"
     counters is f"c vars={parsed.nvars} clauses={len of parsed.clauses} decisions={result.decisions} propagations={result.propagations} conflicts={result.conflicts}"
     if cfg.solver == "cdcl" and elimination_unsat == 0:
@@ -240,6 +249,8 @@ else:
             print of "c UNCERTIFIED: GF(2) elimination found 0 = 1; no DRAT proof written"
         elif result.status != "UNSAT":
             print of "c satisfiable: no refutation to write (check the model instead)"
+        elif gf2_added > 0:
+            print of f"c UNCERTIFIED: the refutation uses {gf2_added} GF(2)-derived clauses the CNF does not contain; no DRAT proof written"
         else:
             write_text of [cfg.proof, result.proof]
             print of f"c proof written to {cfg.proof}"

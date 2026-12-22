@@ -42,13 +42,14 @@ jobs:
         run: tests/run_gf2_proof_check.sh
 
       # The randomized soundness oracle CLAUDE.md lists under "what actually
-      # gates it": all four paths must agree, SAT models are checked and UNSAT
+      # gates it": all four paths must agree with and
+      # without --gf2, SAT models are checked and UNSAT
       # proofs go through drat-trim. Fixed seeds, so a red run reproduces with
       # the same command (hq#58 EMS-FUZZ-1).
-      - name: Differential fuzz (seeds 0..59)
+      - name: Differential fuzz (seeds 0..79)
         env:
           EIGENSCRIPT_BIN: /tmp/eigenscript/src/eigenscript
-        run: python3 tests/fuzz_differential.py 0 60
+        run: python3 tests/fuzz_differential.py 0 80
 
       # Kept out of run_smoke.sh on purpose: the hard families cost seconds per
       # solve and would push the smoke suite well past its runtime baseline.

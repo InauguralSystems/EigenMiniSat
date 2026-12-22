@@ -136,6 +136,27 @@ define detect_xors(clauses) as:
         fraction is covered / (len of clauses)
     return {"xors": xors, "xor_count": len of xors, "covered_clauses": covered, "total_clauses": len of clauses, "coverage": fraction, "cap": cap}
 
+# Derived clauses the CNF does not already contain, up to literal order. A
+# refutation that uses one of these is not a DRAT proof of the CNF: nothing in
+# the proof introduces it. Only units and binaries are ever derived.
+define _gf2_clause_key(clause) as:
+    if (len of clause) == 1:
+        return f"{clause[0]}"
+    if clause[0] < clause[1]:
+        return f"{clause[0]} {clause[1]}"
+    return f"{clause[1]} {clause[0]}"
+
+define gf2_new_clauses(clauses, derived) as:
+    present is {}
+    for clause in clauses:
+        if (len of clause) == 1 or (len of clause) == 2:
+            present[_gf2_clause_key of clause] is 1
+    out is []
+    for clause in derived:
+        if not (has_key of [present, _gf2_clause_key of clause]):
+            append of [out, clause]
+    return out
+
 # Reduce recognized parity equations over GF(2), then expose only consequences
 # that CNF can express cheaply: units and binary equivalences.  Columns are
 # limited to variables actually present in an XOR, rather than nvars, so a
