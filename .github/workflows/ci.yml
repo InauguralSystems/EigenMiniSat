@@ -19,7 +19,7 @@ jobs:
 
       - name: Build EigenScript
         run: |
-          git clone --branch v0.49.0 --depth 1 https://github.com/InauguralSystems/EigenScript.git /tmp/eigenscript
+          git clone --branch v0.49.1 --depth 1 https://github.com/InauguralSystems/EigenScript.git /tmp/eigenscript
           cd /tmp/eigenscript && make build
           echo "/tmp/eigenscript/src" >> $GITHUB_PATH
 
@@ -28,6 +28,14 @@ jobs:
           git clone --depth 1 https://github.com/marijnheule/drat-trim.git /tmp/drat-trim
           cc -O2 -o /tmp/drat-trim/drat-trim /tmp/drat-trim/drat-trim.c
           echo "/tmp/drat-trim" >> $GITHUB_PATH
+
+      - name: Lint EigenScript sources
+        run: |
+          rc=0
+          for f in minisat.eigs lib/*.eigs tests/*.eigs benchmarks/*.eigs; do
+            eigenscript --lint "$f" || rc=1
+          done
+          exit "$rc"
 
       - name: Run solver tests
         run: tests/run_smoke.sh

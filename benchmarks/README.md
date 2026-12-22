@@ -202,7 +202,7 @@ never blocked. The instance order and each instance's arm order are SHA-256
 permutations of the seed, written to `order.tsv`. Before any timed run, EMS
 must reproduce the regime-C banks for 3x3 and 4x4 byte for byte. The AOT arm is
 not run yet (#135): the repo's AOT build path (`run_native_oracle.sh`) requires
-EigenScript v0.43.0, not the v0.47.0 pin.
+EigenScript v0.43.0, not the pin in `ci.yml`.
 
 **Positive control.** Before any scored run, in the full run and in the smoke,
 every arm runs on the 3x3 odd torus (`tests/fixtures/tseitin_torus_3x3_odd.cnf`,

@@ -28,10 +28,10 @@ EIGS=${EIGENSCRIPT_BIN:-../EigenScript/src/eigenscript}
 $EIGS minisat.eigs tests/fixtures/simple_sat.cnf
 ```
 
-Minimum is **v0.11.8** — the earliest release that runs the CDCL suite
-green. The floor is set by a v0.11.x VM fix, not by stdlib integer
-vectors (those shipped in v0.11.2, but that release still crashes the
-CDCL path).
+The tested runtime is the pin in `.github/workflows/ci.yml`. Solver code must
+also keep running on v0.43.0, the version `run_native_oracle.sh` is locked to
+until the AOT blockers in `GAPS.md` clear (so `bit_shr`, not `//`, and no
+`true`/`false` literals).
 CI builds and tests against the EigenScript tag pinned in
 `.github/workflows/ci.yml`: the correctness suite is green — all
 `test_solver.eigs` assertions and the full `run_smoke.sh` pass. The
@@ -108,6 +108,9 @@ own CI step.
 - **Don't bypass an EigenScript gap silently.** If a workaround would
   help, keep both paths and let the bench compare them. The data
   decides whether it becomes a root, a library, or stays local.
+- **Declare function variables with `local`.** A plain `x is ...` writes any
+  existing outer `x`, including a runtime builtin of that name. CI lints
+  every `.eigs` file; lint catches the builtin case, not the rest.
 - **Hoist hot-path globals to function locals** so the v0.12.0+ JIT's
   inline caches fire (the `Inline tiny accessors` commit pattern).
 - **n=5 for any perf claim.** Trend logs help — `run_trends.sh evidence`
@@ -218,8 +221,8 @@ The solver doubles as a proof-complexity instrument, because a CDCL refutation
   the byte-identical CNFs (`benchmarks/dump_tseitin_cnf.eigs` emits them) closes
   the *entire* ladder on the devbox in under four minutes: 4x4 = 0.25 s,
   4x5 = 1.66 s, 5x5 = 8.30 s, 5x6 = 31.64 s, 6x6 = 230.61 s. EMS's VM was ~1,163x
-  slower at 4x4, of which **88% is EigenScript observer entropy computed on
-  every assignment** (EigenScript#915, measured ceiling 8.50x). EMS used 25x fewer
+  slower at 4x4, of which **88% was EigenScript observer entropy computed on
+  every assignment** (EigenScript#915, since fixed upstream; see `GAPS.md`). EMS used 25x fewer
   conflicts than MiniSat at 5x5 in that comparison. These wall times and the 1,163x gap
   describe that historical VM run. The current production AOT comparison is
   recorded in `benchmarks/NATIVE_AOT_2026-09-10.md`: 4x4 is 10.144 s versus

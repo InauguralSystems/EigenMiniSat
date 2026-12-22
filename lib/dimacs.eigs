@@ -20,8 +20,8 @@
 # `parse_dimacs_text_ints`, whose `scan_ints` would silently swallow the `%`
 # and leave only the count mismatch behind.
 define _strip_satlib_trailer(text) as:
-    lines is split of [text, "\n"]
-    kept is []
+    local lines is split of [text, "\n"]
+    local kept is []
     for line in lines:
         if (trim of (str_replace of [line, "\r", ""])) == "%":
             return join of [kept, "\n"]
@@ -32,18 +32,18 @@ define _is_comment_or_empty(line) as:
     line is trim of line
     if line == "":
         return 1
-    first is char_at of [line, 0]
+    local first is char_at of [line, 0]
     if first == "c":
         return 1
     return 0
 
 define _tokens(line) as:
-    cleaned is str_replace of [line, "\t", " "]
+    local cleaned is str_replace of [line, "\t", " "]
     cleaned is str_replace of [cleaned, "\r", " "]
-    raw is split of [cleaned, " "]
-    out is []
+    local raw is split of [cleaned, " "]
+    local out is []
     for part in raw:
-        item is trim of part
+        local item is trim of part
         if item != "":
             append of [out, item]
     return out
@@ -52,14 +52,14 @@ define _is_int_token(tok) as:
     tok is trim of tok
     if tok == "":
         return 0
-    i is 0
-    first is char_at of [tok, 0]
+    local i is 0
+    local first is char_at of [tok, 0]
     if first == "-" or first == "+":
         if (len of tok) == 1:
             return 0
         i is 1
     loop while i < (len of tok):
-        ch is char_at of [tok, i]
+        local ch is char_at of [tok, i]
         if not (contains of ["0123456789", ch]):
             return 0
         i += 1
@@ -107,7 +107,7 @@ define _process_dimacs_parts(state, parts, line_no) as:
         if (_is_int_token of tok) == 0:
             _add_parse_error of [state.errors, f"line {line_no}: non-integer token {tok}"]
             continue
-        lit is floor of (num of tok)
+        local lit is floor of (num of tok)
         if lit == 0:
             if (len of state.current) == 0:
                 _add_parse_error of [state.errors, f"line {line_no}: empty clause (a 0 with no preceding literals)"]
@@ -115,7 +115,7 @@ define _process_dimacs_parts(state, parts, line_no) as:
             state.current is []
         else:
             append of [state.current, lit]
-            v is lit
+            local v is lit
             if v < 0:
                 v is 0 - v
             if v > state.max_var:
@@ -149,7 +149,7 @@ define _process_dimacs_int_rows(state, rows, line_no) as:
         if row[5] == 0:
             _add_parse_error of [state.errors, f"line {line_no}: non-integer token {row[0]}"]
             continue
-        lit is floor of row[6]
+        local lit is floor of row[6]
         if lit == 0:
             if (len of state.current) == 0:
                 _add_parse_error of [state.errors, f"line {line_no}: empty clause (a 0 with no preceding literals)"]
@@ -157,7 +157,7 @@ define _process_dimacs_int_rows(state, rows, line_no) as:
             state.current is []
         else:
             append of [state.current, lit]
-            v is lit
+            local v is lit
             if v < 0:
                 v is 0 - v
             if v > state.max_var:
@@ -172,21 +172,21 @@ define _finish_parse_state(state) as:
     if state.header_seen == 0:
         _add_parse_error of [state.errors, "missing problem header"]
 
-    clause_count_ok is 1
+    local clause_count_ok is 1
     if state.header_seen != 0 and (len of state.clauses) != state.declared_clauses:
         clause_count_ok is 0
         _add_parse_error of [state.errors, f"declared_clauses={state.declared_clauses} parsed_clauses={len of state.clauses}"]
 
-    var_count_ok is 1
+    local var_count_ok is 1
     if state.header_seen != 0 and state.max_var > state.declared_vars:
         var_count_ok is 0
         _add_parse_error of [state.errors, f"declared_vars={state.declared_vars} max_var={state.max_var}"]
 
-    ok is 1
+    local ok is 1
     if (len of state.errors) > 0:
         ok is 0
 
-    nvars is state.declared_vars
+    local nvars is state.declared_vars
     if state.max_var > nvars:
         nvars is state.max_var
 
@@ -206,16 +206,16 @@ define _finish_parse_state(state) as:
 
 define parse_dimacs_text(text) as:
     text is _strip_satlib_trailer of text
-    lines is split of [text, "\n"]
-    state is _empty_parse_state of null
-    line_no is 0
+    local lines is split of [text, "\n"]
+    local state is _empty_parse_state of null
+    local line_no is 0
 
     for line in lines:
         line_no += 1
         if (_is_comment_or_empty of line) != 0:
             continue
 
-        parts is _tokens of line
+        local parts is _tokens of line
         if (len of parts) == 0:
             continue
 
@@ -225,16 +225,16 @@ define parse_dimacs_text(text) as:
 
 define parse_dimacs_text_scan(text) as:
     text is _strip_satlib_trailer of text
-    state is _empty_parse_state of null
-    parts is []
-    token is ""
-    line_no is 1
-    line_leading is 1
-    in_comment is 0
-    i is 0
+    local state is _empty_parse_state of null
+    local parts is []
+    local token is ""
+    local line_no is 1
+    local line_leading is 1
+    local in_comment is 0
+    local i is 0
 
     loop while i < (len of text):
-        ch is char_at of [text, i]
+        local ch is char_at of [text, i]
 
         if in_comment != 0:
             if ch == "\n":
@@ -278,13 +278,13 @@ define parse_dimacs_text_scan(text) as:
 
 define parse_dimacs_text_tokens(text) as:
     text is _strip_satlib_trailer of text
-    rows is scan_int_tokens of [text, "c"]
-    state is _empty_parse_state of null
-    line_rows is []
-    line_no is 0
+    local rows is scan_int_tokens of [text, "c"]
+    local state is _empty_parse_state of null
+    local line_rows is []
+    local line_no is 0
 
     for row in rows:
-        row_line is floor of row[1]
+        local row_line is floor of row[1]
         if line_no == 0:
             line_no is row_line
         if row_line != line_no:
@@ -300,8 +300,8 @@ define parse_dimacs_text_tokens(text) as:
 
 define parse_dimacs_text_ints(text) as:
     text is _strip_satlib_trailer of text
-    ints is scan_ints of [text, "c"]
-    state is _empty_parse_state of null
+    local ints is scan_ints of [text, "c"]
+    local state is _empty_parse_state of null
 
     if (len of ints) < 2:
         _add_parse_error of [state.errors, "missing integer problem counts"]
@@ -315,9 +315,9 @@ define parse_dimacs_text_ints(text) as:
     if state.declared_clauses < 0:
         _add_parse_error of [state.errors, "negative clause count"]
 
-    i is 2
+    local i is 2
     loop while i < (len of ints):
-        lit is floor of ints[i]
+        local lit is floor of ints[i]
         if lit == 0:
             if (len of state.current) == 0:
                 _add_parse_error of [state.errors, "empty clause (a 0 with no preceding literals)"]
@@ -325,7 +325,7 @@ define parse_dimacs_text_ints(text) as:
             state.current is []
         else:
             append of [state.current, lit]
-            v is lit
+            local v is lit
             if v < 0:
                 v is 0 - v
             if v > state.max_var:
@@ -335,19 +335,19 @@ define parse_dimacs_text_ints(text) as:
     return _finish_parse_state of state
 
 define parse_dimacs_file(path) as:
-    text is read_text of path
+    local text is read_text of path
     return parse_dimacs_text of text
 
 define parse_dimacs_file_scan(path) as:
-    text is read_text of path
+    local text is read_text of path
     return parse_dimacs_text_scan of text
 
 define parse_dimacs_file_tokens(path) as:
-    text is read_text of path
+    local text is read_text of path
     return parse_dimacs_text_tokens of text
 
 define parse_dimacs_file_ints(path) as:
-    text is read_text of path
+    local text is read_text of path
     return parse_dimacs_text_ints of text
 
 define assert_dimacs_ok(parsed) as:
@@ -366,8 +366,8 @@ define assert_dimacs_same(label, left, right) as:
     assert of [left.error_count == right.error_count, f"{label}: error count mismatch"]
     assert of [(len of left.clauses) == (len of right.clauses), f"{label}: clause count mismatch"]
     for ci in range of (len of left.clauses):
-        lc is left.clauses[ci]
-        rc is right.clauses[ci]
+        local lc is left.clauses[ci]
+        local rc is right.clauses[ci]
         assert of [(len of lc) == (len of rc), f"{label}: clause length mismatch"]
         for li in range of (len of lc):
             assert of [lc[li] == rc[li], f"{label}: literal mismatch"]
