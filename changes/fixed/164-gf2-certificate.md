@@ -1,0 +1,1 @@
+- `--gf2` no longer labels an UNSAT `certified` unless it wrote a DRAT file that refutes the input CNF. Refutations that use GF(2)-derived clauses are `uncertified` and write no proof; runs that record no proof say `none`; SAT says `model-verified`. The differential fuzzer now covers `--gf2` on all four paths, with parity-rich instances (#164, #151, #152).

@@ -88,6 +88,13 @@ PY
             sat_equiv_rows=$((sat_equiv_rows + 1))
         fi
     fi
+    # This is the scan path with no --proof, so no certificate exists and the
+    # label must not claim one (#151).
+    certificate="$(sed -n 's/^c gf2_result .* certificate=\([^ ]*\) .*/\1/p' "$tmp/on")"
+    case "$on_verdict:$certificate" in
+        SATISFIABLE:model-verified | UNSATISFIABLE:none | UNSATISFIABLE:uncertified) ;;
+        *) echo "FAIL: $name: --gf2 $on_verdict without a proof is labelled certificate='$certificate'"; exit 1 ;;
+    esac
     awk -v name="$name" '/^c gf2_result / { print "REPORT: instance=" name " " substr($0, 3) }' "$tmp/on"
     examined=$((examined + 1))
 done < "$tmp/rows"

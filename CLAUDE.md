@@ -150,9 +150,10 @@ own CI step.
   invisible to a status assertion.
 - **`--model` emits DIMACS v-lines** so a SAT answer is externally checkable
   too. Without it only UNSAT had an oracle.
-- **`tests/fuzz_differential.py`** — random instances across six shape families
-  (incl. tautological clauses, duplicate literals, unit-heavy, unused vars),
-  all four solver paths must agree, SAT models checked, UNSAT proofs
+- **`tests/fuzz_differential.py`** — random instances across eight shape
+  families (incl. tautological clauses, duplicate literals, unit-heavy, unused
+  vars, SAT/UNSAT parity chains), all four solver paths must agree with and
+  without `--gf2`, `certificate=certified` must be true, SAT models checked, UNSAT proofs
   drat-trim'd. **`tests/fuzz_policy.py`** — the same oracle across compaction /
   restart / phase policies on conflict-rich instances. Run both after any
   change to propagation, conflict analysis, reduction or compaction.

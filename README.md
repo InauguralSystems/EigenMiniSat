@@ -67,9 +67,13 @@ The experimental GF(2) arm is off by default. `--gf2` enables CMS09-style
 recognition of complete XOR clause sets through arity 8 and prints the number
 of XORs and their clause coverage. It reduces those XORs to RREF, immediately
 answers on `0 = 1`, and otherwise adds implied units and equivalences before
-the existing solver runs. Elimination-only UNSAT answers are explicitly
-`uncertified` and never produce a DRAT file; SAT models are checked against the
-original clauses. `tools/xor_census.sh` reports
+the existing solver runs. The `certificate=` field says
+what backs the answer: `certified` means `--cdcl --proof` wrote a DRAT file that
+refutes the input CNF, `uncertified` means the refutation rests on elimination
+(`0 = 1`, or derived clauses the CNF does not contain) so no DRAT file is
+written, `none` means no proof was recorded, and `model-verified` means the SAT
+model was checked against the original clauses. For a checkable proof of an
+`uncertified` answer, rerun without `--gf2`. `tools/xor_census.sh` reports
 the manifest-derived corpus population and the registered positive and
 negative controls.
 Clause-store counters show store-to-list copies, store-native conflict-analysis
