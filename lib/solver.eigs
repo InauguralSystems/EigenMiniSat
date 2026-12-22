@@ -11,25 +11,17 @@
 # load_file doesn't exist (the EigenOS ROM bundle concatenates
 # library files instead).
 
-define lit_abs(lit) as:
-    if lit < 0:
-        return 0 - lit
-    return lit
-
 define lit_encode(lit) as:
-    local v is lit_abs of lit
-    if v <= 0:
-        return -1
-    idx is (v - 1) * 2
+    if lit > 0:
+        return (lit - 1) * 2
     if lit < 0:
-        idx += 1
-    return idx
+        return 1 - ((lit + 1) * 2)
+    return -1
 
 define lit_decode(idx) as:
-    local v is floor of (idx / 2)
-    local lit is v + 1
+    local lit is (bit_shr of [idx, 1]) + 1
     if (idx % 2) == 1:
-        lit is 0 - lit
+        return 0 - lit
     return lit
 
 define lit_neg_index(idx) as:
@@ -38,46 +30,19 @@ define lit_neg_index(idx) as:
     return idx - 1
 
 define make_assignment(nvars) as:
-    local asg is []
-    for i in range of (nvars + 1):
-        append of [asg, 0]
-    return asg
+    return filled_list of [nvars + 1, 0]
 
 define copy_assignment(asg) as:
-    out is []
-    for v in asg:
-        append of [out, v]
-    return out
-
-define copy_clause(clause) as:
-    out is []
-    for lit in clause:
-        append of [out, lit]
-    return out
-
-define copy_clauses(clauses) as:
-    out is []
-    for clause in clauses:
-        append of [out, copy_clause of clause]
-    return out
+    return asg[:]
 
 define filled_list(size, value) as:
-    out is []
-    for i in range of size:
-        append of [out, value]
-    return out
-
-define copy_prefix(items, count) as:
-    out is []
-    for i in range of count:
-        append of [out, items[i]]
-    return out
+    return [value for i in range of size]
 
 define lit_value(lit, asg) as:
-    local v is lit_abs of lit
+    local v is abs of lit
     if v >= (len of asg):
         return 0
-    assigned is asg[v]
+    local assigned is asg[v]
     if assigned == 0:
         return 0
     if lit > 0:
@@ -89,7 +54,7 @@ define lit_value(lit, asg) as:
     return -1
 
 define assign_lit(asg, lit) as:
-    local v is lit_abs of lit
+    local v is abs of lit
     local wanted is 1
     if lit < 0:
         wanted is -1
@@ -119,8 +84,8 @@ define clause_conflict(clause, asg) as:
 define unit_lit(clause, asg) as:
     if (clause_satisfied of [clause, asg]) != 0:
         return 0
-    open_count is 0
-    unit is 0
+    local open_count is 0
+    local unit is 0
     for lit in clause:
         if (lit_value of [lit, asg]) == 0:
             open_count += 1
@@ -130,14 +95,14 @@ define unit_lit(clause, asg) as:
     return 0
 
 define propagate_units(clauses, asg, stats) as:
-    changed is 1
+    local changed is 1
     loop while changed != 0:
         changed is 0
         for clause in clauses:
             if (clause_conflict of [clause, asg]) != 0:
                 stats.conflicts += 1
                 return 0
-            u is unit_lit of [clause, asg]
+            local u is unit_lit of [clause, asg]
             if u != 0:
                 if (assign_lit of [asg, u]) == 0:
                     stats.conflicts += 1
@@ -169,7 +134,7 @@ define dpll_rec(clauses, asg, stats) as:
         return asg
 
     for val in [1, -1]:
-        next is copy_assignment of asg
+        local next is copy_assignment of asg
         next[v] is val
         stats.decisions += 1
         local result is dpll_rec of [clauses, next, stats]
@@ -193,24 +158,20 @@ define solve_cnf(nvars, clauses) as:
         "conflicts": stats.conflicts
     }
 
-define lit_index(lit) as:
-    return lit_encode of lit
-
 define make_watch_table(nvars) as:
-    watches is []
+    local watches is []
     for i in range of (nvars * 2):
         append of [watches, []]
     return watches
 
 define watch_add(watches, lit, clause_index) as:
-    idx is lit_index of lit
+    local idx is lit_encode of lit
     append of [watches[idx], clause_index]
     return null
 
 define append_watch_tail(kept, old, start) as:
-    for tail_pos in range of (len of old):
-        if tail_pos >= start:
-            append of [kept, old[tail_pos]]
+    for ci in old[start:]:
+        append of [kept, ci]
     return null
 
 define clause_store_empty() as:
@@ -244,33 +205,26 @@ define clause_store_lit(store, ci, pos) as:
     return store.lits[(store.offsets[ci]) + pos]
 
 define clause_store_clause(store, ci) as:
-    out is []
-    size is clause_store_size of [store, ci]
-    for pos in range of size:
-        append of [out, clause_store_lit of [store, ci, pos]]
-    return out
+    local off is store.offsets[ci]
+    return store.lits[off:(off + store.sizes[ci])]
 
 define clause_store_clause_counted(store, ci, stats) as:
-    out is []
-    size is clause_store_size of [store, ci]
     if stats != null:
         stats.store_clause_copies += 1
-        stats.store_clause_copy_lits += size
-    for pos in range of size:
-        append of [out, clause_store_lit of [store, ci, pos]]
-    return out
+        stats.store_clause_copy_lits += store.sizes[ci]
+    return clause_store_clause of [store, ci]
 
 define clause_store_reconstruct(store) as:
-    out is []
+    local out is []
     for ci in range of (clause_store_len of store):
         append of [out, clause_store_clause of [store, ci]]
     return out
 
 define watch_table_summary(watches) as:
-    occupied is 0
-    max_bucket is 0
+    local occupied is 0
+    local max_bucket is 0
     for bucket in watches:
-        bucket_size is len of bucket
+        local bucket_size is len of bucket
         if bucket_size > 0:
             occupied += 1
         if bucket_size > max_bucket:
@@ -281,12 +235,12 @@ define watch_table_summary(watches) as:
     }
 
 define clause_store_seed_watches(nvars, store) as:
-    watches is make_watch_table of nvars
-    watch_a is []
-    watch_b is []
-    links is 0
+    local watches is make_watch_table of nvars
+    local watch_a is []
+    local watch_b is []
+    local links is 0
     for ci in range of (clause_store_len of store):
-        size is clause_store_size of [store, ci]
+        local size is clause_store_size of [store, ci]
         if size == 0:
             append of [watch_a, 0]
             append of [watch_b, 0]
@@ -300,7 +254,7 @@ define clause_store_seed_watches(nvars, store) as:
             watch_add of [watches, clause_store_lit of [store, ci, 1], ci]
             links += 2
 
-    summary is watch_table_summary of watches
+    local summary is watch_table_summary of watches
     return {
         "watches": watches,
         "watch_a": watch_a,
@@ -311,9 +265,9 @@ define clause_store_seed_watches(nvars, store) as:
     }
 
 define clause_store_add_store_clause(target, source, ci, stats) as:
-    new_ci is len of target.offsets
-    start is source.offsets[ci]
-    size is source.sizes[ci]
+    local new_ci is len of target.offsets
+    local start is source.offsets[ci]
+    local size is source.sizes[ci]
     append of [target.offsets, len of target.lits]
     append of [target.sizes, size]
     if stats != null:
@@ -324,9 +278,9 @@ define clause_store_add_store_clause(target, source, ci, stats) as:
     return new_ci
 
 define clause_store_compact_by_mask_counted(store, delete_mask, stats) as:
-    compact is clause_store_empty of null
-    mapping is []
-    removed is 0
+    local compact is clause_store_empty of null
+    local mapping is []
+    local removed is 0
     for ci in range of (clause_store_len of store):
         if delete_mask[ci] == 0:
             append of [mapping, clause_store_len of compact]
@@ -344,7 +298,7 @@ define clause_store_compact_by_mask(store, delete_mask) as:
     return clause_store_compact_by_mask_counted of [store, delete_mask, null]
 
 define enqueue_watched(asg, trail, lit, stats, count_propagation) as:
-    local v is lit_abs of lit
+    local v is abs of lit
     local wanted is 1
     if lit < 0:
         wanted is -1
@@ -372,16 +326,16 @@ define seed_trail_from_assignment(nvars, asg, trail) as:
     return null
 
 define build_watched_state(nvars, clauses, asg, stats) as:
-    watches is make_watch_table of nvars
-    watch_a is []
-    watch_b is []
-    trail is []
-    ok is 1
+    local watches is make_watch_table of nvars
+    local watch_a is []
+    local watch_b is []
+    local trail is []
+    local ok is 1
 
     seed_trail_from_assignment of [nvars, asg, trail]
 
     for ci in range of (len of clauses):
-        clause is clauses[ci]
+        local clause is clauses[ci]
         if (len of clause) == 0:
             stats.conflicts += 1
             ok is 0
@@ -407,23 +361,23 @@ define build_watched_state(nvars, clauses, asg, stats) as:
         "qhead": 0
     }
 
-define run_watched_queue(nvars, clauses, asg, state, stats) as:
+define run_watched_queue(clauses, asg, state, stats) as:
     loop while state.qhead < (len of state.trail):
-        p is state.trail[state.qhead]
+        local p is state.trail[state.qhead]
         state.qhead += 1
-        false_lit is 0 - p
-        wi is lit_index of false_lit
-        old is state.watches[wi]
-        kept is []
+        local false_lit is 0 - p
+        local wi is lit_encode of false_lit
+        local old is state.watches[wi]
+        local kept is []
 
         for old_pos in range of (len of old):
             local ci is old[old_pos]
-            clause is clauses[ci]
-            wa is state.watch_a[ci]
-            wb is state.watch_b[ci]
+            local clause is clauses[ci]
+            local wa is state.watch_a[ci]
+            local wb is state.watch_b[ci]
 
-            false_pos is -1
-            other_pos is -1
+            local false_pos is -1
+            local other_pos is -1
             if clause[wa] == false_lit:
                 false_pos is wa
                 other_pos is wb
@@ -434,16 +388,16 @@ define run_watched_queue(nvars, clauses, asg, state, stats) as:
                 append of [kept, ci]
                 continue
 
-            other_lit is clause[other_pos]
-            other_val is lit_value of [other_lit, asg]
+            local other_lit is clause[other_pos]
+            local other_val is lit_value of [other_lit, asg]
             if other_val == 1:
                 append of [kept, ci]
                 continue
 
-            found is 0
+            local found is 0
             for k in range of (len of clause):
                 if k != false_pos and k != other_pos:
-                    candidate is clause[k]
+                    local candidate is clause[k]
                     if (lit_value of [candidate, asg]) != -1:
                         if state.watch_a[ci] == false_pos:
                             state.watch_a[ci] is k
@@ -473,7 +427,7 @@ define propagate_units_watched(nvars, clauses, asg, stats) as:
     local state is build_watched_state of [nvars, clauses, asg, stats]
     if state.ok == 0:
         return 0
-    return run_watched_queue of [nvars, clauses, asg, state, stats]
+    return run_watched_queue of [clauses, asg, state, stats]
 
 define dpll_rec_watched(nvars, clauses, asg, stats) as:
     if (propagate_units_watched of [nvars, clauses, asg, stats]) == 0:
@@ -486,7 +440,7 @@ define dpll_rec_watched(nvars, clauses, asg, stats) as:
         return asg
 
     for val in [1, -1]:
-        next is copy_assignment of asg
+        local next is copy_assignment of asg
         next[v] is val
         stats.decisions += 1
         local result is dpll_rec_watched of [nvars, clauses, next, stats]
@@ -511,10 +465,10 @@ define solve_cnf_watched(nvars, clauses) as:
     }
 
 define watched_cancel_to(state, asg, mark) as:
-    i is (len of state.trail) - 1
+    local i is (len of state.trail) - 1
     loop while i >= mark:
-        lit is state.trail[i]
-        asg[lit_abs of lit] is 0
+        local lit is state.trail[i]
+        asg[abs of lit] is 0
         i -= 1
 
     list_truncate of [state.trail, mark]
@@ -541,7 +495,7 @@ define build_persistent_watched_state(nvars, clauses, asg, stats) as:
     return state
 
 define dpll_rec_persistent(nvars, clauses, asg, state, stats) as:
-    if (run_watched_queue of [nvars, clauses, asg, state, stats]) == 0:
+    if (run_watched_queue of [clauses, asg, state, stats]) == 0:
         return null
     if (all_clauses_satisfied of [clauses, asg]) != 0:
         return copy_assignment of asg
@@ -550,11 +504,11 @@ define dpll_rec_persistent(nvars, clauses, asg, state, stats) as:
     if v == 0:
         return copy_assignment of asg
 
-    base_level is len of state.trail_lim
+    local base_level is len of state.trail_lim
     watched_push_level of state
 
     for val in [1, -1]:
-        lit is v
+        local lit is v
         if val < 0:
             lit is 0 - v
         stats.decisions += 1
@@ -588,59 +542,64 @@ define solve_cnf_persistent(nvars, clauses) as:
         "conflicts": stats.conflicts
     }
 
-define clause_has_lit(clause, lit) as:
-    for item in clause:
-        if item == lit:
-            return 1
-    return 0
-
 define order_better(state, a, b) as:
-    if state.activity[a] > state.activity[b]:
-        return 1
-    if state.activity[a] == state.activity[b]:
-        if a < b:
-            return 1
-    return 0
+    local activity is state.activity
+    if activity[a] == activity[b]:
+        return a < b
+    return activity[a] > activity[b]
 
-define order_swap(state, i, j) as:
-    vi is state.order_heap[i]
-    vj is state.order_heap[j]
-    state.order_heap[i] is vj
-    state.order_heap[j] is vi
-    state.order_pos[vi] is j
-    state.order_pos[vj] is i
-    return null
-
+# The sifts move one variable through a hole instead of swapping pairs, which
+# leaves the same heap. Order is `order_better`, inlined: higher activity
+# first, lower variable index on a tie.
 define order_sift_up(state, idx) as:
-    i is idx
+    local heap is state.order_heap
+    local pos is state.order_pos
+    local activity is state.activity
+    local i is idx
+    local v is heap[i]
+    local act is activity[v]
     loop while i > 0:
-        parent is floor of ((i - 1) / 2)
-        if (order_better of [state, state.order_heap[i], state.order_heap[parent]]) != 0:
-            order_swap of [state, i, parent]
-            i is parent
-        else:
+        local parent is bit_shr of [i - 1, 1]
+        local pv is heap[parent]
+        local pact is activity[pv]
+        if act < pact or (act == pact and v > pv):
             break
+        heap[i] is pv
+        pos[pv] is i
+        i is parent
+    heap[i] is v
+    pos[v] is i
     return null
 
 define order_sift_down(state, idx) as:
-    i is idx
+    local heap is state.order_heap
+    local pos is state.order_pos
+    local activity is state.activity
+    local size is len of heap
+    local i is idx
+    local v is heap[i]
+    local act is activity[v]
     loop while 1:
-        best is i
-        left is (i * 2) + 1
-        right is left + 1
-        size is len of state.order_heap
-
-        if left < size:
-            if (order_better of [state, state.order_heap[left], state.order_heap[best]]) != 0:
-                best is left
-        if right < size:
-            if (order_better of [state, state.order_heap[right], state.order_heap[best]]) != 0:
-                best is right
-
-        if best == i:
+        local child is (i * 2) + 1
+        if child >= size:
             break
-        order_swap of [state, i, best]
-        i is best
+        local cv is heap[child]
+        local cact is activity[cv]
+        local right is child + 1
+        if right < size:
+            local rv is heap[right]
+            local ract is activity[rv]
+            if ract > cact or (ract == cact and rv < cv):
+                child is right
+                cv is rv
+                cact is ract
+        if act > cact or (act == cact and v < cv):
+            break
+        heap[i] is cv
+        pos[cv] is i
+        i is child
+    heap[i] is v
+    pos[v] is i
     return null
 
 define order_insert(state, v, stats) as:
@@ -650,7 +609,7 @@ define order_insert(state, v, stats) as:
         return null
 
     append of [state.order_heap, v]
-    idx is (len of state.order_heap) - 1
+    local idx is (len of state.order_heap) - 1
     state.order_pos[v] is idx
     order_sift_up of [state, idx]
     if stats != null:
@@ -658,7 +617,7 @@ define order_insert(state, v, stats) as:
     return null
 
 define order_update_var(state, v) as:
-    idx is state.order_pos[v]
+    local idx is state.order_pos[v]
     if idx < 0:
         return null
     order_sift_up of [state, idx]
@@ -667,12 +626,12 @@ define order_update_var(state, v) as:
     return null
 
 define order_pop_best(state, stats) as:
-    size is len of state.order_heap
+    local size is len of state.order_heap
     if size == 0:
         return 0
 
-    best is state.order_heap[0]
-    last is state.order_heap[size - 1]
+    local best is state.order_heap[0]
+    local last is state.order_heap[size - 1]
     state.order_pos[best] is -1
     list_truncate of [state.order_heap, size - 1]
     if (len of state.order_heap) > 0:
@@ -739,7 +698,7 @@ define bump_clause_activity(state, clause, stats) as:
     state.bump_generation += 1
     local gen is state.bump_generation
     for lit in clause:
-        local v is lit_abs of lit
+        local v is abs of lit
         if state.bump_seen[v] != gen:
             state.bump_seen[v] is gen
             bump_var_activity of [state, v, stats]
@@ -751,10 +710,10 @@ define decay_var_activity(state, stats) as:
     return null
 
 define clause_level_span(clause, state) as:
-    levels is []
+    local levels is []
     for lit in clause:
-        lvl is state.level[lit_abs of lit]
-        if (clause_has_lit of [levels, lvl]) == 0:
+        local lvl is state.level[abs of lit]
+        if not (list_contains of [levels, lvl]):
             append of [levels, lvl]
     return len of levels
 
@@ -830,14 +789,14 @@ define clause_locked(store, state, ci) as:
     local reason is state.reason
     local nreason is len of reason
     for pos in range of size:
-        local v is lit_abs of lits[off + pos]
+        local v is abs of lits[off + pos]
         if v < nreason:
             if reason[v] == ci:
                 return 1
     return 0
 
 define count_active_learnts(state) as:
-    active is 0
+    local active is 0
     for ci in range of (len of state.clause_learnt):
         if state.clause_learnt[ci] != 0:
             if state.clause_deleted[ci] == 0:
@@ -845,20 +804,25 @@ define count_active_learnts(state) as:
     return active
 
 define count_deleted_clauses(state) as:
-    deleted is 0
+    local deleted is 0
     for flag in state.clause_deleted:
         if flag != 0:
             deleted += 1
     return deleted
 
-define append_active_watch_tail(kept, old, start, state, stats) as:
-    for tail_pos in range of (len of old):
-        if tail_pos >= start:
-            local ci is old[tail_pos]
-            if state.clause_deleted[ci] != 0:
-                stats.deleted_watch_skips += 1
-            else:
-                append of [kept, ci]
+# Propagation stopped at a conflict: slide the unread watches from `start` down
+# to `keep`, dropping deleted clauses, and cut the bucket there.
+define close_watch_gap(bucket, keep, start, state, stats) as:
+    local clause_deleted is state.clause_deleted
+    local out is keep
+    for pos in range of [start, len of bucket]:
+        local ci is bucket[pos]
+        if clause_deleted[ci] != 0:
+            stats.deleted_watch_skips += 1
+        else:
+            bucket[out] is ci
+            out += 1
+    list_truncate of [bucket, out]
     return null
 
 # #85: deletion order for reduce_learnt_db.
@@ -895,14 +859,14 @@ define sort_reduce_candidates(candidates, state) as:
     return sort_by of [by_activity, lbd_key]
 
 define reduce_learnt_db(store, state, stats) as:
-    active is count_active_learnts of state
+    local active is count_active_learnts of state
     if active <= state.learnt_limit:
         stats.active_learnts is active
         return 0
 
     stats.reduce_runs += 1
 
-    candidates is []
+    local candidates is []
     for ci in range of (len of state.clause_learnt):
         if state.clause_learnt[ci] != 0:
             if state.clause_deleted[ci] == 0:
@@ -915,9 +879,9 @@ define reduce_learnt_db(store, state, stats) as:
                         append of [candidates, ci]
     stats.reduce_scans += 1
 
-    sorted_candidates is sort_reduce_candidates of [candidates, state]
+    local sorted_candidates is sort_reduce_candidates of [candidates, state]
 
-    target_delete is floor of (active / 2)
+    local target_delete is bit_shr of [active, 1]
     # #85: deletion ORDER only decides anything when there are more candidates
     # than the run intends to delete. When target_delete >= len(candidates) the
     # run deletes every candidate it has and any sort produces the same result,
@@ -927,7 +891,7 @@ define reduce_learnt_db(store, state, stats) as:
     stats.reduce_candidates += len of candidates
     if (len of candidates) > target_delete:
         stats.reduce_order_bound += 1
-    deleted is 0
+    local deleted is 0
     for ci in sorted_candidates:
         if deleted >= target_delete:
             break
@@ -950,11 +914,11 @@ define remap_clause_ref(mapping, ci) as:
     return mapping[ci]
 
 define rebuild_watches(nvars, store, state, stats) as:
-    watches is make_watch_table of nvars
-    watch_a is []
-    watch_b is []
+    local watches is make_watch_table of nvars
+    local watch_a is []
+    local watch_b is []
     for ci in range of (clause_store_len of store):
-        size is clause_store_size of [store, ci]
+        local size is clause_store_size of [store, ci]
         if state.clause_deleted[ci] != 0:
             append of [watch_a, 0]
             append of [watch_b, 0]
@@ -980,12 +944,12 @@ define rebuild_watches(nvars, store, state, stats) as:
     return null
 
 define compact_deleted_clauses(nvars, store, state, stats) as:
-    delete_mask is []
-    new_learnt is []
-    new_deleted is []
-    new_activity is []
-    new_lbd is []
-    removed is 0
+    local delete_mask is []
+    local new_learnt is []
+    local new_deleted is []
+    local new_activity is []
+    local new_lbd is []
+    local removed is 0
 
     for ci in range of (clause_store_len of store):
         if state.clause_deleted[ci] == 0:
@@ -1001,7 +965,7 @@ define compact_deleted_clauses(nvars, store, state, stats) as:
     if removed == 0:
         return store
 
-    compact_store is clause_store_compact_by_mask_counted of [store, delete_mask, stats]
+    local compact_store is clause_store_compact_by_mask_counted of [store, delete_mask, stats]
 
     for v in range of (len of state.reason):
         state.reason[v] is remap_clause_ref of [compact_store.mapping, state.reason[v]]
@@ -1020,7 +984,7 @@ define compact_deleted_clauses(nvars, store, state, stats) as:
     return compact_store
 
 define should_compact_deleted_clauses(store, state, stats) as:
-    deleted is count_deleted_clauses of state
+    local deleted is count_deleted_clauses of state
     stats.compact_checks += 1
     stats.compact_pending_deleted is deleted
     if deleted == 0:
@@ -1054,29 +1018,23 @@ define decision_lit_cdcl(state, v, stats) as:
     stats.phase_pos_decisions += 1
     return v
 
-define pow2_int(exp) as:
-    out is 1
-    for i in range of exp:
-        out is out * 2
-    return out
-
 define luby_value(index) as:
     if index < 0:
         return 1
 
-    x is index
-    size is 1
-    seq is 0
+    local x is index
+    local size is 1
+    local seq is 0
     loop while size < (x + 1):
         seq += 1
         size is (size * 2) + 1
 
     loop while (size - 1) != x:
-        size is floor of ((size - 1) / 2)
+        size is bit_shr of [size - 1, 1]
         seq -= 1
         x is x % size
 
-    return pow2_int of seq
+    return bit_shl of [1, seq]
 
 define cdcl_default_options() as:
     return {
@@ -1112,7 +1070,7 @@ define cdcl_default_options() as:
     }
 
 define cdcl_merge_options(opts) as:
-    merged_opts is cdcl_default_options of null
+    local merged_opts is cdcl_default_options of null
     if opts == null:
         return merged_opts
     if (has_key of [opts, "var_rescale_limit"]):
@@ -1247,8 +1205,8 @@ define cdcl_restart(state, asg, stats) as:
     if (len of state.trail_lim) == 0:
         return 0
 
-    root_mark is state.trail_lim[0]
-    cancelled is (len of state.trail) - root_mark
+    local root_mark is state.trail_lim[0]
+    local cancelled is (len of state.trail) - root_mark
     cdcl_cancel_until of [state, asg, 0, stats]
     state.conflicts_since_restart is 0
     state.restart_index += 1
@@ -1268,7 +1226,7 @@ define cdcl_maybe_restart(state, asg, stats) as:
     return 0
 
 define enqueue_cdcl(asg, state, lit, reason_clause, level, stats, count_propagation) as:
-    local v is lit_abs of lit
+    local v is abs of lit
     local wanted is 1
     if lit < 0:
         wanted is -1
@@ -1387,7 +1345,7 @@ define build_cdcl_state(nvars, store, asg, stats, opts) as:
     init_order_heap of [nvars, asg, state]
     return state
 
-define run_watched_queue_cdcl(nvars, store, asg, state, stats) as:
+define run_watched_queue_cdcl(store, asg, state, stats) as:
     local level is len of state.trail_lim
     local store_lits is store.lits
     local store_offsets is store.offsets
@@ -1401,12 +1359,14 @@ define run_watched_queue_cdcl(nvars, store, asg, state, stats) as:
         local p is trail[state.qhead]
         state.qhead += 1
         local false_lit is 0 - p
-        local wi is lit_index of false_lit
-        local old is watches[wi]
-        local kept is []
+        local wi is lit_encode of false_lit
+        local bucket is watches[wi]
+        # Compacted in place: `keep` trails the read position. A clause that
+        # moves its watch goes to a non-false literal's bucket, never this one.
+        local keep is 0
 
-        for old_pos in range of (len of old):
-            local ci is old[old_pos]
+        for pos in range of (len of bucket):
+            local ci is bucket[pos]
             if clause_deleted[ci] != 0:
                 stats.deleted_watch_skips += 1
                 continue
@@ -1424,13 +1384,17 @@ define run_watched_queue_cdcl(nvars, store, asg, state, stats) as:
                 false_pos is wb
                 other_pos is wa
             else:
-                append of [kept, ci]
+                bucket[keep] is ci
+                keep += 1
                 continue
 
             local other_lit is store_lits[off + other_pos]
-            local other_val is lit_value of [other_lit, asg]
+            local other_val is asg[abs of other_lit]
+            if other_lit < 0:
+                other_val is 0 - other_val
             if other_val == 1:
-                append of [kept, ci]
+                bucket[keep] is ci
+                keep += 1
                 continue
 
             local found is 0
@@ -1438,7 +1402,10 @@ define run_watched_queue_cdcl(nvars, store, asg, state, stats) as:
             for k in range of sz:
                 if k != false_pos and k != other_pos:
                     local candidate is store_lits[off + k]
-                    if (lit_value of [candidate, asg]) != -1:
+                    local false_val is -1
+                    if candidate < 0:
+                        false_val is 1
+                    if asg[abs of candidate] != false_val:
                         if watch_a[ci] == false_pos:
                             watch_a[ci] is k
                         else:
@@ -1448,20 +1415,19 @@ define run_watched_queue_cdcl(nvars, store, asg, state, stats) as:
                         break
 
             if found == 0:
-                append of [kept, ci]
+                bucket[keep] is ci
+                keep += 1
                 if other_val == -1:
                     stats.conflicts += 1
                     state.conflict is ci
-                    append_active_watch_tail of [kept, old, old_pos + 1, state, stats]
-                    watches[wi] is kept
+                    close_watch_gap of [bucket, keep, pos + 1, state, stats]
                     return 0
                 if (enqueue_cdcl of [asg, state, other_lit, ci, level, stats, 1]) == 0:
                     state.conflict is ci
-                    append_active_watch_tail of [kept, old, old_pos + 1, state, stats]
-                    watches[wi] is kept
+                    close_watch_gap of [bucket, keep, pos + 1, state, stats]
                     return 0
 
-        watches[wi] is kept
+        list_truncate of [bucket, keep]
 
     return 1
 
@@ -1469,7 +1435,7 @@ define cdcl_cancel_to(state, asg, mark, stats) as:
     local i is (len of state.trail) - 1
     loop while i >= mark:
         local lit is state.trail[i]
-        local v is lit_abs of lit
+        local v is abs of lit
         asg[v] is 0
         state.reason[v] is -1
         state.level[v] is 0
@@ -1520,9 +1486,9 @@ define analyze_mark_store_clause(store, ci, pivot_var, state, level, seen, learn
 
 define max_clause_level_except(clause, state, except_lit) as:
     local max_level is 0
-    local except_var is lit_abs of except_lit
+    local except_var is abs of except_lit
     for lit in clause:
-        local v is lit_abs of lit
+        local v is abs of lit
         if v != except_var:
             if state.level[v] > max_level:
                 max_level is state.level[v]
@@ -1542,7 +1508,7 @@ define analyze_conflict_cdcl(store, state, conflict_ci, stats) as:
         loop while trail_idx >= 0:
             local trail_lit is state.trail[trail_idx]
             trail_idx -= 1
-            local trail_var is lit_abs of trail_lit
+            local trail_var is abs of trail_lit
             if seen[trail_var] != 0:
                 pivot_lit is trail_lit
                 pivot_var is trail_var
@@ -1638,7 +1604,7 @@ define minimize_clause(clause, seen, state, store, stats) as:
         stats.minimize_checks += 1
         if (lit_redundant of [lit, seen, state, store, stats]) != 0:
             stats.minimize_removed += 1
-            seen[lit_abs of lit] is 0
+            seen[abs of lit] is 0
         else:
             append of [minimized, lit]
     return minimized
@@ -1865,7 +1831,7 @@ define cdcl_step(session, budget) as:
     local remaining is budget
     loop while remaining > 0:
         remaining -= 1
-        if (run_watched_queue_cdcl of [nvars, session.store, asg, state, stats]) == 0:
+        if (run_watched_queue_cdcl of [session.store, asg, state, stats]) == 0:
             if (len of state.trail_lim) == 0:
                 proof_add_empty of state
                 session.status is "UNSAT"
@@ -1884,7 +1850,7 @@ define cdcl_step(session, budget) as:
                 local min_seen is analysis.seen
                 int_vector_fill of [min_seen, 0]
                 for min_lit in analysis.clause:
-                    min_seen[lit_abs of min_lit] is 1
+                    min_seen[abs of min_lit] is 1
                 analysis.clause is minimize_clause of [analysis.clause, min_seen, state, session.store, stats]
                 analysis.backtrack is max_clause_level_except of [analysis.clause, state, analysis.assert_lit]
 
@@ -1943,7 +1909,7 @@ define solve_cnf_cdcl_with_options(nvars, input_clauses, opts) as:
         return cdcl_result of ["SAT", session.model, session.stats, session.state]
     return cdcl_result of ["UNSAT", null, session.stats, session.state]
 
-define model_satisfies(nvars, clauses, model) as:
+define model_satisfies(nvars, clauses, model) as:  # lint: allow W002
     if model == null:
         return 0
     for clause in clauses:

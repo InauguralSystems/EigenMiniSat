@@ -31,7 +31,7 @@ assert_eq of ["lit decode 4", lit_decode of 4, 3]
 assert_eq of ["lit decode 5", lit_decode of 5, -3]
 assert_eq of ["lit neg index +3", lit_neg_index of 4, 5]
 assert_eq of ["lit neg index -3", lit_neg_index of 5, 4]
-assert_eq of ["lit index mirrors encode", lit_index of -2, lit_encode of -2]
+assert_eq of ["lit encode 0 is invalid", lit_encode of 0, -1]
 watch_slots is make_watch_table of 3
 assert_eq of ["watch slots", len of watch_slots, 6]
 print of "  MiniSat literal encoding: ok"
@@ -153,11 +153,8 @@ assert_true of ["copy pressure native learnts", copy_result.analysis_native_lear
 assert_eq of ["copy pressure default compact policy", copy_result.compact_policy, "deferred"]
 assert_eq of ["copy pressure deferred compacts", copy_result.compact_runs, 0]
 assert_eq of ["copy pressure deferred compact lits", copy_result.compact_clause_lits, 0]
-assert_true of ["copy pressure compact checks", copy_result.compact_checks >= 0]
-assert_true of ["copy pressure deferred or glue", copy_result.compact_deferred >= 0 or copy_result.lbd_kept_glue >= 0]
 assert_eq of ["copy pressure no watch rebuilds", copy_result.watch_rebuilds, 0]
 assert_eq of ["copy pressure no trail replays", copy_result.compact_replays, 0]
-assert_true of ["copy pressure deleted skips or glue kept", copy_result.deleted_watch_skips >= 0]
 copy_eager_result is solve_cnf_cdcl_with_options of [copy_case.nvars, copy_case.clauses, {
     "restart_policy": copy_policy.restart_policy,
     "restart_first": copy_policy.restart_first,
@@ -167,7 +164,6 @@ copy_eager_result is solve_cnf_cdcl_with_options of [copy_case.nvars, copy_case.
 }]
 assert_eq of ["copy pressure eager policy", copy_eager_result.compact_policy, "eager"]
 assert_eq of ["copy pressure eager status", copy_eager_result.status, "UNSAT"]
-assert_true of ["copy pressure eager compacts or glue", copy_eager_result.compact_runs >= 0]
 copy_lazy_result is solve_cnf_cdcl_with_options of [copy_case.nvars, copy_case.clauses, {
     "restart_policy": copy_policy.restart_policy,
     "restart_first": copy_policy.restart_first,
@@ -181,7 +177,6 @@ assert_eq of ["copy pressure lazy policy", copy_lazy_result.compact_policy, "laz
 assert_eq of ["copy pressure lazy status", copy_lazy_result.status, "UNSAT"]
 assert_eq of ["copy pressure lazy compacts", copy_lazy_result.compact_runs, 0]
 assert_eq of ["copy pressure lazy compact lits", copy_lazy_result.compact_clause_lits, 0]
-assert_true of ["copy pressure lazy deferred or glue", copy_lazy_result.compact_deferred >= 0]
 assert_eq of ["copy pressure lazy no watch rebuilds", copy_lazy_result.watch_rebuilds, 0]
 assert_eq of ["copy pressure lazy no trail replays", copy_lazy_result.compact_replays, 0]
 copy_deeper_case is (copy_pressure_cases of 2)[0]
@@ -195,7 +190,7 @@ assert_eq of ["copy pressure deeper expected", copy_deeper_case.expected, "UNSAT
 assert_eq of ["copy pressure deeper result", copy_deeper_result.status, "UNSAT"]
 assert_eq of ["copy pressure deeper no watch rebuilds", copy_deeper_result.watch_rebuilds, 0]
 assert_eq of ["copy pressure deeper no trail replays", copy_deeper_result.compact_replays, 0]
-assert_true of ["copy pressure deeper deleted or glue", copy_deeper_result.deleted_watch_skips >= 0]
+assert_true of ["copy pressure deeper skips deleted watches", copy_deeper_result.deleted_watch_skips > 0]
 print of "  copy pressure helpers: ok"
 
 # Same rule as the stats fixture below: this enumerates the state fields
@@ -263,9 +258,7 @@ metadata_churn_test is run_metadata_churn_case of [{
 assert_eq of ["metadata churn waves", metadata_churn_test.waves, 2]
 assert_eq of ["metadata churn learnts", metadata_churn_test.learnts_added, 24]
 assert_eq of ["metadata churn clause allocs", metadata_churn_test.clause_allocs, 32]
-assert_true of ["metadata churn deleted or glue", metadata_churn_test.learnt_deleted >= 0]
-assert_true of ["metadata churn compacts or glue", metadata_churn_test.compact_runs >= 0]
-assert_true of ["metadata churn locked or glue", metadata_churn_test.locked_kept >= 0 or metadata_churn_test.lbd_kept_glue >= 0]
+assert_true of ["metadata churn keeps locked clauses", metadata_churn_test.locked_kept > 0]
 assert_true of ["metadata churn reason refs", metadata_churn_test.reason_active > 0]
 print of "  learnt database reduction: ok"
 
@@ -445,12 +438,10 @@ assert_eq of ["pigeonhole 4-3 restart index", php4_cdcl.restart_index, php4_cdcl
 assert_true of ["pigeonhole 4-3 restart cancels", php4_cdcl.restart_cancels > 0]
 assert_true of ["pigeonhole 4-3 phase saves", php4_cdcl.phase_saves > 0]
 assert_eq of ["pigeonhole 4-3 deferred compacts", php4_cdcl.compact_runs, 0]
-assert_true of ["pigeonhole 4-3 deferred or glue", php4_cdcl.compact_deferred >= 0]
 assert_eq of ["pigeonhole 4-3 no watch rebuilds", php4_cdcl.watch_rebuilds, 0]
 assert_eq of ["pigeonhole 4-3 no trail replays", php4_cdcl.compact_replays, 0]
-assert_true of ["pigeonhole 4-3 skips or glue", php4_cdcl.deleted_watch_skips >= 0]
 assert_true of ["pigeonhole 4-3 minimize checks", php4_cdcl.minimize_checks > 0]
-assert_true of ["pigeonhole 4-3 minimize removed", php4_cdcl.minimize_removed >= 0]
+assert_true of ["pigeonhole 4-3 minimize removed", php4_cdcl.minimize_removed > 0]
 php4_luby is solve_cnf_cdcl_with_options of [php4.nvars, php4.clauses, {"restart_policy": "luby", "restart_first": 1}]
 assert_eq of ["pigeonhole 4-3 luby UNSAT", php4_luby.status, "UNSAT"]
 assert_eq of ["pigeonhole 4-3 luby policy", php4_luby.restart_policy, "luby"]
@@ -852,7 +843,7 @@ rand_unsat_result is solve_cnf_cdcl of [rand_unsat.nvars, rand_unsat.clauses]
 assert_true of ["random 3sat-30 seed100 result", rand_unsat_result.status == "SAT" or rand_unsat_result.status == "UNSAT"]
 if rand_unsat_result.status == "SAT":
     assert of [model_satisfies of [rand_unsat.nvars, rand_unsat.clauses, rand_unsat_result.model], "random 3sat-30 seed100 model"]
-assert_true of ["random 3sat minimize ran", rand_sat_result.minimize_checks >= 0]
+assert_true of ["random 3sat minimize ran", rand_sat_result.minimize_checks > 0]
 print of "  random 3-SAT: ok"
 
 # Budgeted CDCL sessions (cdcl_begin/cdcl_step): a bounded slice per call,

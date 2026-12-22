@@ -50,37 +50,30 @@ Root EigenScript issues should be fixed upstream instead of worked around here.
   that always verifies beats a smaller one that can spuriously fail. Revisit
   if `drat-trim` time becomes the bottleneck in `run_proof_check.sh` (at
   present the whole script is ~5.6s).
-- **Whole-proof buffering (2026-07-29).** `write_text` is the only file-write
-  builtin — there is no append — so a DRAT proof accumulates in a
-  `text_builder` and is written once at the end. Fine at current sizes
-  (Tseitin 3x3 is 673 lines), but a solve large enough to matter would hold
-  the entire proof in memory. If that becomes real pressure, the upstream
-  ask is a streaming/append file handle, not a local workaround.
-- **Tseitin square axis is intractable under the interpreter (2026-07-29).**
-  Hardness scales as 2^Omega(min(rows,cols)), so the square torus is the real
-  axis: 3x3 = 1974 resolutions in ~1.7s, 4x4 = 95516 in ~450s (x48 for one
-  step). `--proof-bench` therefore pairs 3x3-odd with its 3x3-even SAT control
-  instead of stepping to 4x4. This is a runtime ceiling, not a generator
-  limit — worth revisiting whenever VM/AOT throughput moves.
-  **Superseded in scale, confirmed in kind (2026-08-11):** the #84/#85/#86
-  policy fixes shrank the searches enough that 4x5 closes in 136s and 5x5 in
-  4.02h off-box (TSEITIN_LADDER.md, regime C) — so "intractable" no longer
-  holds through 5x5. But the ceiling itself got measured and named, next entry.
-- **88% of CDCL runtime is observer entropy the solver never reads
-  (2026-08-11, upstream: EigenScript#915).** `perf` on the real 4x4 solve:
-  entropy functions 81.75% self time, interpreter dispatch 4.21%. The runtime
-  computes `compute_entropy` on EVERY assignment — for a list, walking every
-  element with a `log2` per element — whether or not anything observes the
-  binding, and this solver uses zero observer features. Ceiling probe
-  (observer early-returned, one binary, env-gated): 4x4 wall 299.95s -> 35.28s,
-  **8.50x**, counters byte-identical. Native MiniSat 2.2.1 on the identical
-  CNF: 0.25s (and needs 8.4x MORE conflicts — our search is better, our
-  throughput is not; the whole ladder incl. 6x6 closes native in <4 min,
-  `benchmarks/dump_tseitin_cnf.eigs` emits the CNFs). Also explains why the
-  JIT is a net ~3% LOSS here (compiles 56/62 traces but dispatch is only 4% of
-  the pie) and caps AOT's throughput upside at ~1.04x unless its emitter
-  elides observer updates (flagged on ouroboros#86). No local workaround
-  taken, per convention — the fix belongs upstream.
+- **Whole-proof buffering: a choice, not a gap (corrected 2026-12-22).** A DRAT
+  proof accumulates in a `text_builder` and is written once at the end. This
+  entry used to say no append existed; `write_bytes of [path, bytes, 1]`
+  appends (EigenScript#249). Proofs here are small (Tseitin 3x3 is under a
+  thousand lines), so buffering stays until one is large enough to matter.
+- **Tseitin square axis: no longer a runtime ceiling at 4x4 (2026-12-22).**
+  Hardness still scales as 2^Omega(min(rows,cols)), but 4x4 closes in 3 to 5 s
+  on the VM at v0.49.1 (2.1 GHz-class cloud Xeon), where this entry recorded
+  ~450 s under v0.3x and the pre-regime-C policy. Policy fixes (#84/#85/#86),
+  the upstream observer gate and the hot-path rewrite all contributed.
+  `--proof-bench` keeps the 3x3 odd/even pair because it is a matched control,
+  not because 4x4 is out of reach.
+- **Observer entropy on unread bindings: FIXED upstream (EigenScript#915),
+  confirmed here 2026-12-22.** In 2026-08 the runtime computed entropy on every
+  assignment, 88% of CDCL runtime on 4x4 (299.95 s observed, 35.28 s with the
+  observer off, counters identical). At v0.49.0 the observed and `unobserved:`
+  4x4 ladders are indistinguishable: 4.0/4.2/4.7 s against 4.1/4.2/5.1 s, n=3
+  interleaved, counters identical. `tseitin_ladder_unobserved.eigs` stays as
+  the control that would show a regression.
+- **AOT at the current runtime is blocked upstream (2026-12-22).** Building with
+  ouroboros at EigenScript v0.49.0 fails on a C name clash (ouroboros#423), and
+  past that the binary loses a captured parameter in `sort_reduce_candidates`
+  (ouroboros#424). Until both are fixed `run_native_oracle.sh` stays on v0.43.0,
+  so solver code must keep running there: no `//` (use `bit_shr`) and no `true`/`false` literals.
 
 - **Library composition convention (2026-07-04):** `lib/solver.eigs` no
   longer self-loads `int_vector.eigs` — entry points compose (same split as
