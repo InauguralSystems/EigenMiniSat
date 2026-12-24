@@ -1,31 +1,31 @@
 ---
-name: Bug Report
-about: Report a bug in EigenMiniSat (a wrong SAT/UNSAT verdict, a mis-solved corpus instance, or a crash)
+name: Bug report
+about: A wrong answer, a rejected proof, a crash, or a formula that is read wrongly
 title: ""
 labels: bug
 assignees: ""
 ---
 
-**Describe the bug**
-What went wrong — e.g. the solver returns the wrong SAT/UNSAT verdict, a corpus
-instance is mis-solved, the DIMACS parser rejects a valid `.cnf`, or the solver
-crashes.
+**The command and its output**
 
-**To reproduce**
-Which instance and how you ran it:
-```sh
-eigenscript minisat.eigs tests/fixtures/simple_sat.cnf   # or --cdcl / --watched / a corpus file
+```
+eigenscript minisat.eigs ...
 ```
 
-**Expected vs actual**
-The expected verdict (SAT or UNSAT, and the known satisfiability of the fixture)
-vs what the solver reported (include output).
+**What should have happened**
 
-**Environment**
-- OS: [e.g., Ubuntu 24.04]
-- EigenScript version: [output of `eigenscript --version`]
-- EigenMiniSat version/tag: [e.g. v0.1.0]
+For a wrong answer, say how you know: a model that satisfies the formula, a
+checked refutation, or the answer of another solver.
 
-> If the root cause is the EigenScript language, runtime, or an observer
-> predicate itself, it belongs in the
-> [EigenScript repo](https://github.com/InauguralSystems/EigenScript/issues).
+**The formula**
+
+Attach the DIMACS file, as small as you can make it.
+
+**Versions**
+
+- `eigenscript minisat.eigs --version`:
+- `eigenscript --version`:
+- operating system:
+
+> A bug in the EigenScript language or runtime belongs in the
+> [EigenScript repository](https://github.com/InauguralSystems/EigenScript/issues).

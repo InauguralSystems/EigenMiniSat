@@ -1,0 +1,11 @@
+# EigenMiniSat as a package:
+#
+#   import eigenminisat
+#   local result is eigenminisat.solve_cnf_cdcl of [2, [[1, 2], [-1, 2]]]
+#   print of result.status
+#
+# The functions are those of lib/solver.eigs and lib/dimacs.eigs, which
+# describe them. Names that start with _ are private.
+
+load_file of "lib/solver.eigs"
+load_file of "lib/dimacs.eigs"

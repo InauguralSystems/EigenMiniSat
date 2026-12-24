@@ -1,13 +1,12 @@
 ## What does this PR do?
 
-<!-- Brief description of the change -->
+<!-- The change and the reason for it. Link the issue it closes. -->
 
 ## Checklist
 
-- [ ] The solver is **correct on the corpus** — SAT/UNSAT verdicts are verified
-      against the known-satisfiability fixtures (`tests/fixtures/`, `tests/corpus/`)
-- [ ] `tests/run_smoke.sh` passes locally and **CI passes**
-- [ ] Any EigenScript language/runtime gap surfaced by this change is filed
-      upstream in the [EigenScript repo](https://github.com/InauguralSystems/EigenScript/issues)
-      (and kept as a comparison benchmark, not hidden with a local bypass)
-- [ ] Benchmark or heuristic changes note any BASELINE.md impact
+- [ ] `tests/run_smoke.sh` and `tests/run_proof_check.sh` pass
+- [ ] A test fails without this change
+- [ ] For a change in `lib/solver.eigs`: longer fuzzer runs pass (see `CONTRIBUTING.md`)
+- [ ] For a claim about speed: `benchmarks/compare_native.py` before and after
+- [ ] A file in `changes/`, if users will notice
+- [ ] Gaps in EigenScript that turned up are filed there and listed in `GAPS.md`

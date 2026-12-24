@@ -1,7 +1,6 @@
-c SATLIB-shaped SAT fixture (#83): same formula as simple_sat.cnf, plus the
-c two-line `%` / `0` trailer every uf/uuf archive instance carries. Neither
-c line belongs to the formula; reading the `0` as a clause terminator closes
-c an empty clause and turns this into a trivially UNSAT instance.
+c The formula of simple_sat.cnf with the lines % and 0 that end every file in
+c the SATLIB uf/uuf archives. They are not part of the formula: read as a
+c clause, the 0 would make it unsatisfiable (#83).
 p cnf 3 3
 1 2 0
 -1 3 0

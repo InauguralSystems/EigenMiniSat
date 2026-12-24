@@ -1,256 +1,529 @@
-# ============================================================
-# EigenMiniSat CLI
-# ============================================================
+# EigenMiniSat on the command line: solve a DIMACS CNF formula, or run a
+# benchmark. Run it with --help for the options.
+#
+# The exit status and the "s", "v" and "c" lines follow the SAT Competition:
+# 10 satisfiable, 20 unsatisfiable, 0 unknown. Anything that keeps a formula
+# from being solved ends with status 1 and a message on stderr.
 
-load_file of "lib/int_vector.eigs"
+import string
 load_file of "lib/dimacs.eigs"
 load_file of "lib/solver.eigs"
-load_file of "lib/bench.eigs"
+load_file of "lib/dpll.eigs"
 load_file of "lib/xor.eigs"
+load_file of "lib/bench.eigs"
 
-define parse_args() as:
-    local argv is args of null
-    local cfg is {"mode": "solve", "path": "", "size": 1, "solver": "scan", "corpus_manifest": "", "proof": "", "show_model": 0, "gf2": 0, "compact_policy": "", "restart_policy": "", "phase_policy": ""}
-    local i is 0
-    loop while i < (len of argv):
-        local arg is argv[i]
-        if arg == "--bench":
-            cfg.mode is "bench"
-        elif arg == "--restart-bench":
-            cfg.mode is "restart_bench"
-        elif arg == "--phase-bench":
-            cfg.mode is "phase_bench"
-        elif arg == "--heuristic-bench":
-            cfg.mode is "heuristic_bench"
-        elif arg == "--copy-bench":
-            cfg.mode is "copy_bench"
-        elif arg == "--storage-bench":
-            cfg.mode is "storage_bench"
-        elif arg == "--metadata-bench":
-            cfg.mode is "metadata_bench"
-        elif arg == "--parse-bench":
-            cfg.mode is "parse_bench"
-        elif arg == "--scan-parse-bench":
-            cfg.mode is "scan_parse_bench"
-        elif arg == "--diagnostic-bench":
-            cfg.mode is "diagnostic_bench"
-        elif arg == "--file-bench":
-            cfg.mode is "file_bench"
-        elif arg == "--corpus-bench":
-            cfg.mode is "corpus_bench"
-        elif arg == "--random-bench":
-            cfg.mode is "random_bench"
-        elif arg == "--proof-bench":
-            cfg.mode is "proof_bench"
-        elif arg == "--proof":
-            if i + 1 < (len of argv):
-                i += 1
-                cfg.proof is argv[i]
-        elif arg == "--model":
-            cfg.show_model is 1
-        elif arg == "--gf2":
-            cfg.gf2 is 1
-        elif arg == "--compact-policy":
-            if i + 1 < (len of argv):
-                i += 1
-                cfg.compact_policy is argv[i]
-        elif arg == "--restart-policy":
-            if i + 1 < (len of argv):
-                i += 1
-                cfg.restart_policy is argv[i]
-        elif arg == "--phase-policy":
-            if i + 1 < (len of argv):
-                i += 1
-                cfg.phase_policy is argv[i]
-        elif arg == "--watched":
-            cfg.solver is "watched"
-        elif arg == "--persistent":
-            cfg.solver is "persistent"
-        elif arg == "--cdcl":
-            cfg.solver is "cdcl"
-        elif arg == "--size":
-            if i + 1 < (len of argv):
-                i += 1
-                cfg.size is floor of (num of argv[i])
-                if cfg.size < 1:
-                    cfg.size is 1
-        elif arg == "--manifest":
-            if i + 1 < (len of argv):
-                i += 1
-                cfg.corpus_manifest is argv[i]
-        elif arg == "--help" or arg == "-h":
-            cfg.mode is "help"
-        else:
-            cfg.path is arg
-        i += 1
-    return cfg
+# the same as "version" in eigs.json
+VERSION is "0.2.0"
+
+# seconds between progress lines
+PROGRESS is 5
+
+# as many as every solver takes
+MAX_VARS is 4999999
+
+SOLVERS is {
+    "--cdcl": "cdcl",
+    "--scan": "scan",
+    "--watched": "watched",
+    "--persistent": "persistent"
+}
+
+BENCHES is {
+    "--bench": run_benchmarks,
+    "--policy-bench": run_policy_benchmarks,
+    "--random-bench": run_random_benchmarks,
+    "--proof-bench": run_proof_benchmarks,
+    "--parse-bench": run_parse_benchmarks,
+    "--storage-bench": run_storage_benchmarks,
+    "--corpus-bench": run_corpus_benchmarks
+}
+
+HELP is "Usage: eigenscript minisat.eigs [OPTION]... FILE
+       eigenscript minisat.eigs BENCHMARK [--size N]
+
+Solve a formula in DIMACS CNF. FILE can be - for standard input.
+Exit status: 10 satisfiable, 20 unsatisfiable, 0 unknown, 1 error.
+
+  --model              print a satisfying assignment as v lines
+  --proof PATH         write a DRAT refutation, replacing the proof at PATH;
+                       it stays empty if the formula is not refuted, or only
+                       with what --gf2 derived
+  --time-limit SEC     stop with s UNKNOWN after about SEC seconds
+  --conflict-limit N   stop with s UNKNOWN after N conflicts
+  --gf2                first solve the XOR constraints found in the formula
+  --verbose            print a progress line every few seconds
+  --quiet              print no c lines
+  --version, --help
+
+Solvers:
+  --cdcl               conflict-driven clause learning (the default)
+  --scan               DPLL that scans every clause
+  --watched            DPLL with watched literals
+  --persistent         DPLL with watched literals kept across decisions
+
+Search options of --cdcl, with their defaults:
+"
+
+# Printed by --help beside each name and default of cdcl_default_options.
+SEARCH_HELP is {
+    "restart_policy": "ema, luby, geometric or none",
+    "restart_first": "fewest conflicts between restarts",
+    "restart_growth": "geometric: factor between restart intervals",
+    "restart_margin": "ema: how much worse than average glue must get",
+    "phase_policy": "saved, saved_negative, positive or negative",
+    "var_decay": "how fast a variable's activity fades",
+    "reduce_policy": "glue, or none to delete only satisfied clauses",
+    "reduce_first": "conflicts before learnt clauses are first deleted",
+    "reduce_step": "how much that interval grows each time",
+    "proof_deletions": "false leaves deleted clauses out of the proof"
+}
+
+BENCH_HELP is "
+Benchmarks:
+  --bench              the four solvers on small formulas
+  --policy-bench       restart, phase and deletion policies of --cdcl
+  --random-bench       random 3-SAT at the hardest ratio
+  --proof-bench        how refutations grow with the formula
+  --parse-bench        reading DIMACS, correct and damaged
+  --storage-bench      ways to store clauses
+  --corpus-bench       the files of a manifest (--manifest PATH, no --size)"
+
+define die(message) as:
+    eprint of f"minisat.eigs: {message}"
+    exit of 1
+
+define option_name(key) as:
+    return "--" + (str_replace of [key, "_", "-"])
 
 define print_help() as:
-    print of "Usage:"
-    print of "  eigenscript minisat.eigs [--watched|--persistent|--cdcl] <file.cnf>"
-    print of "  eigenscript minisat.eigs --bench --size N"
-    print of "  eigenscript minisat.eigs --restart-bench --size N"
-    print of "  eigenscript minisat.eigs --phase-bench --size N"
-    print of "  eigenscript minisat.eigs --heuristic-bench --size N"
-    print of "  eigenscript minisat.eigs --copy-bench --size N"
-    print of "  eigenscript minisat.eigs --storage-bench --size N"
-    print of "  eigenscript minisat.eigs --metadata-bench --size N"
-    print of "  eigenscript minisat.eigs --parse-bench --size N"
-    print of "  eigenscript minisat.eigs --scan-parse-bench --size N"
-    print of "  eigenscript minisat.eigs --diagnostic-bench --size N"
-    print of "  eigenscript minisat.eigs --file-bench --size N"
-    print of "  eigenscript minisat.eigs --corpus-bench [--manifest PATH]"
-    print of "  eigenscript minisat.eigs --random-bench --size N"
-    print of "  eigenscript minisat.eigs --proof-bench --size N"
-    print of "  eigenscript minisat.eigs --cdcl --proof out.drat <file.cnf>"
-    print of "  eigenscript minisat.eigs --cdcl --model <file.cnf>"
-    print of "  eigenscript minisat.eigs --gf2 [--watched|--persistent|--cdcl] <file.cnf>"
-    print of "  eigenscript minisat.eigs --cdcl [--compact-policy eager|deferred|lazy]"
-    print of "                                 [--restart-policy geometric|luby]"
-    print of "                                 [--phase-policy saved|positive|negative|saved_negative] <file.cnf>"
-    return null
+    write of HELP
+    local defaults is cdcl_default_options of null
+    for key in keys of defaults:
+        if key != "proof":
+            local usage is f"  {option_name of key} {defaults[key]}"
+            print of f"{string.pad_right of [usage, 26, " "]} {SEARCH_HELP[key]}"
+    print of BENCH_HELP
 
-cfg is parse_args of null
+# ---- Arguments ----
 
-if cfg.mode == "help":
-    print_help of null
-elif cfg.mode == "bench":
-    run_benchmarks of cfg.size
-elif cfg.mode == "restart_bench":
-    run_restart_benchmarks of cfg.size
-elif cfg.mode == "phase_bench":
-    run_phase_benchmarks of cfg.size
-elif cfg.mode == "heuristic_bench":
-    run_heuristic_benchmarks of cfg.size
-elif cfg.mode == "copy_bench":
-    run_copy_benchmarks of cfg.size
-elif cfg.mode == "storage_bench":
-    run_storage_benchmarks of cfg.size
-elif cfg.mode == "metadata_bench":
-    run_metadata_benchmarks of cfg.size
-elif cfg.mode == "parse_bench":
-    run_parse_benchmarks of cfg.size
-elif cfg.mode == "scan_parse_bench":
-    run_scan_parse_benchmarks of cfg.size
-elif cfg.mode == "diagnostic_bench":
-    run_diagnostic_benchmarks of cfg.size
-elif cfg.mode == "file_bench":
-    run_file_benchmarks of cfg.size
-elif cfg.mode == "corpus_bench":
-    run_corpus_benchmarks of cfg.corpus_manifest
-elif cfg.mode == "random_bench":
-    run_random_benchmarks of cfg.size
-elif cfg.mode == "proof_bench":
-    run_proof_benchmarks of cfg.size
-elif cfg.path == "":
-    print_help of null
-    assert of [0, "missing DIMACS path"]
-else:
-    parsed is parse_dimacs_file of cfg.path
-    assert_dimacs_ok of parsed
-    t0 is monotonic_ns of null
-    solving_clauses is parsed.clauses
-    elimination_unsat is 0
-    gf2_added is 0
-    gf2_rank is 0
-    gf2_xors is 0
-    if cfg.gf2 != 0:
-        xor_census is detect_xors of parsed.clauses
-        gf2_xors is xor_census.xor_count
-        reduction is gf2_reduce_xors of xor_census.xors
-        gf2_rank is reduction.rank
-        elimination_unsat is reduction.inconsistent
-        if elimination_unsat == 0:
-            # Preserve the parsed/original clauses for model verification and
-            # append consequences to a private top-level list.
-            solving_clauses is []
-            for original_clause in parsed.clauses:
-                append of [solving_clauses, original_clause]
-            new_clauses is gf2_new_clauses of [parsed.clauses, reduction.derived_clauses]
-            gf2_added is len of new_clauses
-            for derived_clause in new_clauses:
-                append of [solving_clauses, derived_clause]
-        print of f"c gf2=on xor_cap={xor_census.cap} xors={xor_census.xor_count} rank={reduction.rank} units={reduction.units} equivalences={reduction.equivalences} xor_clauses={xor_census.covered_clauses} clauses={xor_census.total_clauses} xor_coverage={xor_census.coverage}"
-    # Dispatch once. This used to run the scan solver unconditionally and then
-    # overwrite its result with the selected solver's, so every --watched /
-    # --persistent / --cdcl run paid for a full DPLL solve it discarded.
-    if elimination_unsat != 0:
-        result is {"status": "UNSAT", "decisions": 0, "propagations": 0, "conflicts": 0}
-    elif cfg.solver == "watched":
-        result is solve_cnf_watched of [parsed.nvars, solving_clauses]
-    elif cfg.solver == "persistent":
-        result is solve_cnf_persistent of [parsed.nvars, solving_clauses]
-    elif cfg.solver == "cdcl":
-        # Build options from the CLI so the reduction/compaction/restart
-        # machinery is reachable without writing bench code. Before this, the
-        # eager-compaction path could only be driven from lib/bench.eigs, which
-        # is why randomized testing never reached it.
-        cdcl_opts is {}
-        if cfg.proof != "":
-            cdcl_opts.proof is 1
-        if cfg.compact_policy != "":
-            cdcl_opts.compact_policy is cfg.compact_policy
-        if cfg.restart_policy != "":
-            cdcl_opts.restart_policy is cfg.restart_policy
-        if cfg.phase_policy != "":
-            cdcl_opts.phase_policy is cfg.phase_policy
-        result is solve_cnf_cdcl_with_options of [parsed.nvars, solving_clauses, cdcl_opts]
+# `counts` says that only a whole number from 1 up will do.
+define number_of(name, text, counts) as:
+    local value is null
+    try:
+        value is num of text
+    catch e:
+        die of f"{name} needs a number, not '{text}'"
+    if not (value >= 0) or (counts and (value == 0 or value % 1 != 0)):
+        die of f"{name} cannot be {text}"
+    return value
+
+# The value of a search option, read as the kind of value its default is.
+define search_value(name, text, kind) as:
+    if kind == "num":
+        return number_of of [name, text, false]
+    if kind == "bool":
+        if text != "true" and text != "false":
+            die of f"{name} must be true or false, not '{text}'"
+        return text == "true"
+    return text
+
+define read_arguments(argv) as:
+    local cfg is {
+        "path": null,
+        "solver": null,
+        "bench": null,
+        "size": null,
+        "manifest": null,
+        "given": [],
+        "model": false,
+        "proof": null,
+        "gf2": false,
+        "verbose": false,
+        "quiet": false,
+        "time_limit": null,
+        "conflict_limit": null,
+        "search": {}
+    }
+    local defaults is cdcl_default_options of null
+    local search is {}
+    for key in keys of defaults:
+        if key != "proof":
+            search[option_name of key] is key
+    local takes_value is ["--proof", "--time-limit", "--conflict-limit", "--size", "--manifest"]
+    local i is 0
+    loop while i < (len of argv):
+        local name is argv[i]
+        local value is null
+        i += 1
+        if (name == "-") or not (starts_with of [name, "-"]):
+            if cfg.path != null:
+                die of f"one formula at a time: '{cfg.path}' and '{name}'"
+            cfg.path is name
+            continue
+        local equals is index_of of [name, "="]
+        if equals > 2:
+            value is name[equals + 1:]
+            name is name[0:equals]
+        if list_contains of [cfg.given, name]:
+            die of f"{name} is given twice"
+        append of [cfg.given, name]
+        local is_search is has_key of [search, name]
+        if is_search or (list_contains of [takes_value, name]):
+            if value == null:
+                if i >= (len of argv) or (starts_with of [argv[i], "--"]):
+                    die of f"{name} needs a value"
+                value is argv[i]
+                i += 1
+        elif value != null:
+            die of f"{name} takes no value"
+
+        if is_search:
+            local key is search[name]
+            cfg.search[key] is search_value of [name, value, type of defaults[key]]
+        elif has_key of [SOLVERS, name]:
+            if cfg.solver != null:
+                die of f"one solver at a time: --{cfg.solver} and {name}"
+            cfg.solver is SOLVERS[name]
+        elif has_key of [BENCHES, name]:
+            if cfg.bench != null:
+                die of f"one benchmark at a time: {cfg.bench} and {name}"
+            cfg.bench is name
+        elif name == "--model":
+            cfg.model is true
+        elif name == "--gf2":
+            cfg.gf2 is true
+        elif name == "--verbose":
+            cfg.verbose is true
+        elif name == "--quiet":
+            cfg.quiet is true
+        elif name == "--proof":
+            cfg.proof is value
+        elif name == "--manifest":
+            cfg.manifest is value
+        elif name == "--time-limit":
+            cfg.time_limit is number_of of [name, value, false]
+        elif name == "--conflict-limit":
+            cfg.conflict_limit is number_of of [name, value, true]
+        elif name == "--size":
+            cfg.size is number_of of [name, value, true]
+            if cfg.size > 1000:
+                die of "--size must be between 1 and 1000"
+        elif name == "--version":
+            print of f"EigenMiniSat {VERSION}"
+            exit of 0
+        elif name == "--help" or name == "-h":
+            print_help of null
+            exit of 0
+        else:
+            die of f"unknown option {name}; --help lists them"
+    return cfg
+
+# Where a path leads, or null if that has no name, as a pipe has none.
+define real_path(path) as:
+    try:
+        return realpath of path
+    catch e:
+        return null
+
+# The proof replaces the file at its path, so refuse what can only be a
+# mistake: something that is no file, the place where the answer goes, and a
+# file that is no proof, such as the formula, or another one because the path
+# was forgotten. A line of a proof begins with a literal or with "d ".
+define check_proof_path(path) as:
+    if path != "-" and not (file_exists of path):
+        return null
+    local there is real_path of path
+    if there == "/dev/null":
+        return null
+    if path == "-" or not (is_file of path) or there == (real_path of "/dev/stdout"):
+        die of f"--proof needs a file of its own, not '{path}'"
+    local old is ""
+    try:
+        old is read_text of [path, _DIMACS_MAX_BYTES]
+    catch e:
+        if e.kind != "io":
+            throw of e
+        if contains of [e.message, " over the "]:
+            die of f"--proof would overwrite '{path}', which has more than {_DIMACS_MAX_BYTES} bytes, too many to check that it is a proof"
+        local reason is reason_of of e
+        if starts_with of [reason, f"'{path}': "]:
+            reason is reason[(len of path) + 4:]
+        die of f"--proof would overwrite '{path}', which cannot be read to check that it is a proof: {reason}"
+    if old != "" and not ((starts_with of [old, "d "]) or (contains of ["-0123456789", old[0]])):
+        die of f"--proof would overwrite '{path}', which does not look like a proof"
+
+# An option that the chosen solver or benchmark does not read is a mistake.
+define check_arguments(cfg) as:
+    if cfg.bench != null:
+        if cfg.path != null:
+            die of f"{cfg.bench} takes no formula"
+        local setting is "--size"
+        if cfg.bench == "--corpus-bench":
+            setting is "--manifest"
+        for name in cfg.given:
+            if name != cfg.bench and name != setting:
+                die of f"{cfg.bench} takes no {name}"
+        if cfg.bench == "--corpus-bench":
+            cfg.manifest is coalesce of [cfg.manifest, "tests/corpus/manifest.txt"]
+            if not (file_exists of cfg.manifest):
+                die of f"no manifest at '{cfg.manifest}'; its files are found from the directory you run this in"
+        return null
+    if cfg.size != null:
+        die of "--size needs a benchmark"
+    if cfg.manifest != null:
+        die of "--manifest needs --corpus-bench"
+    if cfg.path == null:
+        die of "no formula given; --help shows the usage"
+    if cfg.verbose and cfg.quiet:
+        die of "--verbose or --quiet, not both"
+    if cfg.solver == null:
+        cfg.solver is "cdcl"
+    if cfg.solver != "cdcl":
+        for name in cfg.given:
+            if not (list_contains of [[f"--{cfg.solver}", "--gf2", "--model", "--quiet"], name]):
+                die of f"{name} needs the --cdcl solver"
+        return null
+    # A session without clauses checks the values of the search options.
+    try:
+        cdcl_begin of [0, [], cfg.search]
+    catch e:
+        die of e.message
+    if cfg.proof != null:
+        check_proof_path of cfg.proof
+
+# ---- Solving ----
+
+define comment(cfg, text) as:
+    if not cfg.quiet:
+        print of f"c {text}"
+
+define seconds_since(started) as:
+    return (floor of ((monotonic_ms of null) - started)) / 1000
+
+define out_of_time(cfg, started) as:
+    return cfg.time_limit != null and (seconds_since of started) >= cfg.time_limit
+
+# What went wrong with a file, without the name of the builtin that raised
+# and without its advice for programmers.
+define reason_of(e) as:
+    local message is (split of [e.message, " — "])[0]
+    local at is index_of of [message, ": "]
+    if at < 0:
+        return message
+    return message[at + 2:]
+
+# Everything on standard input. read_line needs memory for a whole line, and an
+# endless one would take all there is. read_text can stop anywhere, but it has
+# to open /dev/stdin a second time. That suits a pipe, but not one with a name,
+# which would wait for another writer, nor a file, which would start over at its
+# beginning. Where it fails, as for a socket, nothing has been read yet.
+define read_standard_input() as:
+    if not (is_file of "/dev/stdin") and (real_path of "/dev/stdin") == null:
+        try:
+            return read_text of ["/dev/stdin", _DIMACS_MAX_BYTES]
+        catch e:
+            if e.kind != "io":
+                throw of e
+            if contains of [e.message, " over the "]:
+                die of f"-: more than {_DIMACS_MAX_BYTES} bytes"
+    local text is text_builder_new of null
+    local size is 0
+    local line is read_line of null
+    loop while line != null:
+        size += len of line
+        if size > _DIMACS_MAX_BYTES:
+            die of f"-: more than {_DIMACS_MAX_BYTES} bytes"
+        text_builder_append of [text, line]
+        line is read_line of null
+    return text_builder_to_string of text
+
+define read_formula(path) as:
+    local cnf is null
+    if path == "-":
+        local text is read_standard_input of null
+        if text == "":
+            die of "standard input is empty or cannot be read"
+        cnf is parse_dimacs_text of text
     else:
-        result is solve_cnf of [parsed.nvars, solving_clauses]
-    t1 is monotonic_ns of null
-    ms is (t1 - t0) / 1000000
+        try:
+            cnf is parse_dimacs_file of path
+        catch e:
+            if e.kind != "io":
+                throw of e
+            die of (reason_of of e)
+    if not cnf.ok:
+        for message in cnf.errors:
+            eprint of f"minisat.eigs: {path}: {message}"
+        exit of 1
+    return cnf
+
+define write_proof(path, text) as:
+    try:
+        write_text of [path, text]
+    catch e:
+        local failure is "the proof cannot be written"
+        if text != "":
+            failure is "the formula is unsatisfiable, but its proof cannot be written"
+        die of f"{failure}: {reason_of of e}"
+
+# Every counter of a result, or of a session's statistics, as name=value.
+define counters_of(record) as:
+    local out is ""
+    for name in keys of record:
+        if list_contains of [["num", "bool"], type of record[name]]:
+            out is out + f" {name}={record[name]}"
+    return out
+
+# Run the CDCL solver within the limits. If one stops it, the result has the
+# status UNKNOWN and says why in why_unknown.
+define run_cdcl(cfg, nvars, clauses, started) as:
+    cfg.search.proof is cfg.proof != null
+    local session is null
+    try:
+        session is cdcl_begin of [nvars, clauses, cfg.search]
+    catch e:
+        if e.kind != "value":
+            throw of e
+        die of e.message
+    if cfg.proof != null:
+        # find out now, not after hours of solving, that this cannot be written
+        write_proof of [cfg.proof, ""]
+    local stopped is null
+    local next_line is 1
+    # Look at the clock about ten times a second, and at least every 256
+    # rounds: a round can suddenly take a thousand times longer than the last.
+    # The search is the same for any step size. Without a time limit or
+    # progress lines nothing needs the clock, and the steps are the same on
+    # every machine, which keeps tests/check_speed.py exact.
+    local timed is cfg.time_limit != null or cfg.verbose
+    local step is 256
+    if timed:
+        step is 1
+    local seconds is seconds_since of started
+    loop while session.status == "RUNNING" and stopped == null:
+        local budget is step
+        if cfg.conflict_limit != null:
+            budget is min of [step, cfg.conflict_limit - session.stats.conflicts]
+        if budget <= 0:
+            stopped is "conflict limit"
+        elif cfg.time_limit != null and seconds >= cfg.time_limit:
+            stopped is "time limit"
+        else:
+            cdcl_step of [session, budget]
+            if timed:
+                local now is seconds_since of started
+                if now - seconds >= 0.1:
+                    step is max of [step >> 1, 1]
+                elif step < 256:
+                    step is step * 2
+                seconds is now
+                if cfg.verbose and seconds >= next_line:
+                    comment of [cfg, f"after {floor of seconds} s:{counters_of of session.stats}"]
+                    next_line is seconds + PROGRESS
+    local result is cdcl_result of session
+    if stopped != null:
+        result.status is "UNKNOWN"
+        result.why_unknown is stopped
+    return result
+
+define print_model(model) as:
+    local line is "v"
+    local v is 1
+    loop while v < (len of model):
+        local literal is f" {v * model[v]}"
+        if (len of line) + (len of literal) > 78:
+            print of line
+            line is "v"
+        line is line + literal
+        v += 1
+    if (len of line) > 76:
+        print of line
+        line is "v"
+    print of f"{line} 0"
+
+define solve_formula(cfg) as:
+    local started is monotonic_ms of null
+    local cnf is read_formula of cfg.path
+    comment of [cfg, f"vars={cnf.nvars} clauses={cnf.nclauses} read_seconds={seconds_since of started}"]
+    if cnf.nvars > MAX_VARS:
+        die of f"{cnf.nvars} variables; at most {MAX_VARS} are supported"
+    local clauses is cnf.clauses
+    local gf2 is null
+    if cfg.gf2 and not (out_of_time of [cfg, started]):
+        # half of the time that is left, so that the search gets some as well
+        local deadline is null
+        if cfg.time_limit != null:
+            deadline is ((monotonic_ms of null) + started + 1000 * cfg.time_limit) / 2
+        gf2 is gf2_simplify_until of [cnf.nvars, clauses, deadline]
+        clauses is gf2.clauses
+        comment of [cfg, f"gf2:{counters_of of gf2} seconds={seconds_since of started}"]
+
+    # Preparing a large formula for the search takes seconds as well.
+    local result is null
+    if gf2 != null and gf2.inconsistent:
+        result is {"status": "UNSAT"}
+    elif out_of_time of [cfg, started]:
+        result is {"status": "UNKNOWN", "why_unknown": "time limit"}
+    elif cfg.solver == "cdcl":
+        result is run_cdcl of [cfg, cnf.nvars, clauses, started]
+    else:
+        local solver is {"scan": solve_cnf, "watched": solve_cnf_watched, "persistent": solve_cnf_persistent}[cfg.solver]
+        try:
+            result is solver of [cnf.nvars, clause_lists of clauses]
+        catch e:
+            if e.kind != "value":
+                throw of e
+            die of e.message
+    comment of [cfg, f"{cfg.solver}:{counters_of of result} seconds={seconds_since of started}"]
+
+    if result.status == "SAT" and not (model_satisfies of [cnf.nvars, cnf.clauses, result.model]):
+        die of "internal error: the assignment found does not satisfy the formula"
+    if cfg.proof != null:
+        local proof is ""
+        local outcome is null
+        if result.status != "UNSAT":
+            outcome is "no proof: the formula was not refuted"
+        elif gf2 != null and (gf2.inconsistent or gf2.added > 0):
+            # a checker only knows the clauses in the file
+            outcome is "no proof: the refutation uses what --gf2 derived"
+        else:
+            proof is result.proof
+            outcome is f"proof written, {len of proof} bytes"
+        write_proof of [cfg.proof, proof]
+        comment of [cfg, outcome]
 
     if result.status == "SAT":
-        if cfg.gf2 != 0:
-            assert of [model_satisfies of [parsed.nvars, parsed.clauses, result.model], "GF(2) SAT model does not satisfy original CNF"]
         print of "s SATISFIABLE"
-        # DIMACS v-lines. Without these a SAT answer is not externally
-        # checkable -- the mirror of the gap --proof closes for UNSAT. Gated on
-        # a flag so existing bench/baseline output is unchanged.
-        if cfg.show_model != 0:
-            model_line is "v"
-            for model_var in range of parsed.nvars:
-                model_lit is model_var + 1
-                if result.model[model_lit] < 0:
-                    model_lit is 0 - model_lit
-                model_line is model_line + f" {model_lit}"
-            print of (model_line + " 0")
-    else:
+        if cfg.model:
+            print_model of result.model
+        exit of 10
+    if result.status == "UNSAT":
         print of "s UNSATISFIABLE"
-    if cfg.gf2 != 0:
-        # "certified" promises a DRAT file that refutes the ORIGINAL CNF, so it
-        # needs a recorded proof and a search that used no added clause.
-        certificate is "none"
-        if result.status == "SAT":
-            certificate is "model-verified"
-        elif elimination_unsat != 0 or gf2_added > 0:
-            certificate is "uncertified"
-        elif cfg.solver == "cdcl" and cfg.proof != "":
-            certificate is "certified"
-        print of f"c gf2_result xors={gf2_xors} rank={gf2_rank} verdict={result.status} certificate={certificate} wall_ms={ms}"
-    counters is f"c vars={parsed.nvars} clauses={len of parsed.clauses} decisions={result.decisions} propagations={result.propagations} conflicts={result.conflicts}"
-    if cfg.solver == "cdcl" and elimination_unsat == 0:
-        # An f-string past ~62 interpolations exceeds the compiler's
-        # 128-level expression-depth limit: the lexer desugars one into a `+`
-        # chain, about two levels per interpolation. This line was already at
-        # that ceiling, so the counters are emitted as two f-strings -- keep
-        # them split when adding more. EigenScript #912 (fixed upstream) was
-        # the diagnostic, not the limit: it used to fail with no message at
-        # all, so today the compiler names the line and the cause. The limit
-        # itself is unchanged and this split is still required.
-        counters is counters + f" learnts={result.learnts} backjumps={result.backjumps} resolutions={result.resolutions} bumps={result.activity_bumps} decays={result.activity_decays} var_rescales={result.var_rescales} heap_pops={result.order_pops} heap_inserts={result.order_inserts} heap_skips={result.order_skips} clause_allocs={result.clause_allocs} learnt_allocs={result.learnt_allocs} learnt_lits={result.learnt_literals} store_copies={result.store_clause_copies} store_copy_lits={result.store_clause_copy_lits} analysis_rebuilds={result.analysis_rebuilds} analysis_rebuild_lits={result.analysis_rebuild_lits} analysis_store_scans={result.analysis_store_scans} analysis_store_lits={result.analysis_store_lits} analysis_native_learnts={result.analysis_native_learnts} clause_bumps={result.clause_activity_bumps} clause_decays={result.clause_activity_decays} clause_rescales={result.clause_rescales}"
-        counters is counters + f" reduce_runs={result.reduce_runs} learnt_limit={result.learnt_limit} reduce_scans={result.reduce_scans} reduce_candidates={result.reduce_candidates} reduce_order_bound={result.reduce_order_bound} lbd_kept_glue={result.lbd_kept_glue} learnt_deleted={result.learnt_deleted} locked_kept={result.learnt_kept_locked} deleted_watch_skips={result.deleted_watch_skips} active_learnts={result.active_learnts} compact_policy={result.compact_policy} compact_checks={result.compact_checks} compact_deferred={result.compact_deferred} pending_deleted={result.compact_pending_deleted} compact_runs={result.compact_runs} compact_removed={result.compact_removed} compact_kept={result.compact_kept} compact_clause_copies={result.compact_clause_copies} compact_clause_lits={result.compact_clause_lits} watch_rebuilds={result.watch_rebuilds} compact_replays={result.compact_replays} restarts={result.restarts} restart_cancels={result.restart_cancels} restart_budget={result.restart_budget} phase_saves={result.phase_saves} phase_flips={result.phase_flips} phase_pos={result.phase_pos_decisions} phase_neg={result.phase_neg_decisions} minimize_checks={result.minimize_checks} minimize_removed={result.minimize_removed} minimize_steps={result.minimize_steps} lbd_improved={result.lbd_improved} peak_learnts={result.peak_learnts} max_level={result.max_level}"
-    print of (counters + f" ms={ms}")
+        exit of 20
+    comment of [cfg, f"stopped: {result.why_unknown}"]
+    print of "s UNKNOWN"
+    exit of 0
 
-    if cfg.proof != "":
-        if cfg.solver != "cdcl":
-            print of "c --proof needs --cdcl (only the CDCL path records a refutation); no proof written"
-        elif elimination_unsat != 0:
-            print of "c UNCERTIFIED: GF(2) elimination found 0 = 1; no DRAT proof written"
-        elif result.status != "UNSAT":
-            print of "c satisfiable: no refutation to write (check the model instead)"
-        elif gf2_added > 0:
-            print of f"c UNCERTIFIED: the refutation uses {gf2_added} GF(2)-derived clauses the CNF does not contain; no DRAT proof written"
+define main() as:
+    try:
+        local cfg is read_arguments of (args of null)
+        check_arguments of cfg
+        if cfg.bench == null:
+            solve_formula of cfg
+        elif cfg.bench == "--corpus-bench":
+            run_corpus_benchmarks of cfg.manifest
         else:
-            write_text of [cfg.proof, result.proof]
-            print of f"c proof written to {cfg.proof}"
+            local run is BENCHES[cfg.bench]
+            run of (coalesce of [cfg.size, 1])
+    catch e:
+        # A file cannot be read or standard output not be written, for example
+        # because the disk is full.
+        if e.kind == "io":
+            die of (reason_of of e)
+        # A benchmark checks its answers, and EIGS_MAX_HEAP can run out. Any
+        # other error is a mistake in this program and needs its trace.
+        if e.kind != "bench" and e.message != "heap cap exceeded":
+            throw of e
+        die of e.message
+
+main of null

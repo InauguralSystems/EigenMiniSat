@@ -9,7 +9,7 @@ name: Competition baseline
 #   31 instances x (5 runs x 60 s + 4 DRAT checks x 60 s + 30 s) = 17,670 s
 # plus the positive control every arm must pass before anything is scored,
 #   1 control x (5 runs x 10 s + 4 DRAT checks x 10 s + 30 s) = 120 s, so 17,790 s = 296.5 min
-# plus an estimated 10 min of builds, inside the 355-minute cap below (GitHub's job
+# plus about 3 min of builds, inside the 355-minute cap below (GitHub's job
 # limit is 360). The harness itself refuses to start if the worst case does not
 # fit what remains of its 19,800 s budget after the downloads.
 #
@@ -18,7 +18,8 @@ name: Competition baseline
 # solved (a SAT and an UNSAT instance) and the 3x3 rung, 10 s each. The smoke
 # fails unless every arm solves all three with a completed certificate. The path
 # list is exactly the files the harness reads; test_competition.py derives that
-# set and fails if it differs.
+# set and fails if it differs. A push to main that changes this file runs the
+# same smoke, because only a cache saved on main is visible to later pull requests.
 on:
   workflow_dispatch:
   pull_request:
@@ -26,26 +27,29 @@ on:
     paths:
       - .github/workflows/ci.yml
       - .github/workflows/competition.yml
-      - benchmarks/certificate_validation.py
-      - benchmarks/cnf_preservation.py
-      - benchmarks/compare_native.py
+      - benchmarks/certificates.py
+      - benchmarks/common.py
       - benchmarks/competition_frame.json
       - benchmarks/competition_manifest.json
       - benchmarks/competition_run.py
       - benchmarks/competition_select.py
       - benchmarks/drat_verdict.py
-      - benchmarks/dump_tseitin_cnf.eigs
-      - benchmarks/normalize_cnf.awk
-      - benchmarks/oracle/regime-c-3x3.stdout
-      - benchmarks/oracle/regime-c-4x4.stdout
-      - benchmarks/oracle/tseitin_torus_4x4_odd.cnf
-      - benchmarks/torus_identity.awk
+      - benchmarks/dump_cnf.eigs
       - lib/bench.eigs
       - lib/dimacs.eigs
+      - lib/dpll.eigs
+      - lib/families.eigs
       - lib/solver.eigs
       - lib/xor.eigs
       - minisat.eigs
       - tests/fixtures/tseitin_torus_3x3_odd.cnf
+      - tests/fixtures/tseitin_torus_3x3_odd.stdout
+      - tests/fixtures/tseitin_torus_4x4_odd.cnf
+      - tests/fixtures/tseitin_torus_4x4_odd.stdout
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/competition.yml
 
 permissions:
   contents: read
@@ -54,6 +58,9 @@ jobs:
   measure:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
+    env:
+      KISSAT_SHA: 8af8e56f174b778aef3aa45af9f739b2a5f492c2
+      CADICAL_SHA: c60730422e758ef1cebe7aeddf2dda31c996bf04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -91,18 +98,33 @@ jobs:
           fi
           echo "minisat $installed (pinned)"
 
+      # Both solvers are cached by the commit they are pinned to (#148), so a
+      # new pin misses the cache and builds. The commit and version checks run
+      # on a restored build too: a stale cache cannot pass as the pinned one.
+      - name: Restore the Kissat build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: /tmp/kissat
+          key: kissat-ubuntu-24.04-${{ runner.arch }}-${{ env.KISSAT_SHA }}
+
       - name: Build Kissat rel-4.0.4 (latest release)
         run: |
-          git clone --branch rel-4.0.4 --depth 1 https://github.com/arminbiere/kissat.git /tmp/kissat
-          test "$(git -C /tmp/kissat rev-parse HEAD)" = 8af8e56f174b778aef3aa45af9f739b2a5f492c2
-          cd /tmp/kissat && ./configure && make
+          [ -d /tmp/kissat ] || git clone --branch rel-4.0.4 --depth 1 https://github.com/arminbiere/kissat.git /tmp/kissat
+          test "$(git -C /tmp/kissat rev-parse HEAD)" = "$KISSAT_SHA"
+          [ -x /tmp/kissat/build/kissat ] || (cd /tmp/kissat && ./configure && make -j"$(nproc)")
           test "$(/tmp/kissat/build/kissat --version)" = 4.0.4
+
+      - name: Restore the CaDiCaL build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: /tmp/cadical
+          key: cadical-ubuntu-24.04-${{ runner.arch }}-${{ env.CADICAL_SHA }}
 
       - name: Build CaDiCaL rel-3.0.1 (latest release)
         run: |
-          git clone --branch rel-3.0.1 --depth 1 https://github.com/arminbiere/cadical.git /tmp/cadical
-          test "$(git -C /tmp/cadical rev-parse HEAD)" = c60730422e758ef1cebe7aeddf2dda31c996bf04
-          cd /tmp/cadical && ./configure && make
+          [ -d /tmp/cadical ] || git clone --branch rel-3.0.1 --depth 1 https://github.com/arminbiere/cadical.git /tmp/cadical
+          test "$(git -C /tmp/cadical rev-parse HEAD)" = "$CADICAL_SHA"
+          [ -x /tmp/cadical/build/cadical ] || (cd /tmp/cadical && ./configure && make -j"$(nproc)")
           test "$(/tmp/cadical/build/cadical --version)" = 3.0.1
 
       - name: Build drat-trim (pinned commit)
@@ -114,7 +136,7 @@ jobs:
       - name: Run the competition baseline
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-          SUBSET: ${{ github.event_name == 'pull_request' && '--smoke --limit 10' || '' }}
+          SUBSET: ${{ github.event_name != 'workflow_dispatch' && '--smoke --limit 10' || '' }}
         run: |
           # SUBSET is empty for workflow_dispatch: the full manifest, every rung, 60 s.
           read -r -a subset <<< "$SUBSET"

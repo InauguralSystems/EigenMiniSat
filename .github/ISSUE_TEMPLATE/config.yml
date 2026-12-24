@@ -4,5 +4,5 @@ contact_links:
     url: https://github.com/InauguralSystems/EigenScript/issues
     about: Bugs or feature requests for the EigenScript language, runtime, or observer predicates belong upstream.
   - name: Report a security vulnerability
-    url: https://github.com/InauguralSystems/EigenMiniSat/security/advisories/new
-    about: Please report vulnerabilities privately, not as public issues.
+    url: https://github.com/InauguralSystems/EigenMiniSat/blob/main/SECURITY.md
+    about: Please report vulnerabilities by mail, not as public issues. A wrong answer is a bug, for a public issue.
