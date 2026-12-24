@@ -25,7 +25,8 @@ import re
 import sqlite3
 import sys
 import tempfile
-import urllib.request
+
+from common import fetch, sha256
 
 GBD = "https://benchmark-database.de"
 # Durable copies of the GBD databases a frame was built from, keyed by SHA-256, so
@@ -233,27 +234,12 @@ def dump_frame(frame):
     return re.sub(r'\[\s+("[0-9a-f]{32}"),\s+("[a-z]+"),\s+([0-9]+)\s+\]', r"[\1, \2, \3]", text) + "\n"
 
 
-def fetch(name, directory):
-    path = Path(directory) / f"{name}.db"
-    with urllib.request.urlopen(f"{GBD}/getdatabase/{name}", timeout=300) as response, path.open("wb") as out:
-        modified = response.headers.get("Last-Modified")
-        while chunk := response.read(1 << 20):
-            out.write(chunk)
-    return path, modified
-
-
-def sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
 def fetch_archived(name, recorded, directory):
     """The archived copy of a database the frame records, checked against its SHA-256."""
     path = Path(directory) / f"{name}.db"
     try:
-        with urllib.request.urlopen(recorded["archive"], timeout=300) as response, path.open("wb") as out:
-            while chunk := response.read(1 << 20):
-                out.write(chunk)
-    except OSError as error:  # urllib's HTTPError and URLError are OSErrors
+        fetch(recorded["archive"], path, 300)
+    except OSError as error:
         raise ValueError(f"cannot fetch the archived {name} database {recorded['archive']}: {error}") from error
     if sha256(path) != recorded["sha256"]:
         raise ValueError(f"archived {name} database {recorded['archive']} does not hash to {recorded['sha256']}")
@@ -270,7 +256,8 @@ def sources_from(args, scratch, known=None):
             path, modified = local, None
             retrieved = datetime.datetime.fromtimestamp(Path(local).stat().st_mtime, datetime.timezone.utc)
         else:
-            path, modified = fetch(name, scratch)
+            path = Path(scratch) / f"{name}.db"
+            modified = fetch(f"{GBD}/getdatabase/{name}", path, 300).get("Last-Modified")
             retrieved = datetime.datetime.now(datetime.timezone.utc)
         paths[name] = path
         digest = sha256(path)

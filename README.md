@@ -2,298 +2,300 @@
 
 [![CI](https://github.com/InauguralSystems/EigenMiniSat/actions/workflows/ci.yml/badge.svg)](https://github.com/InauguralSystems/EigenMiniSat/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/InauguralSystems/EigenMiniSat/badge)](https://securityscorecards.dev/viewer/?uri=github.com/InauguralSystems/EigenMiniSat)
-[![tag](https://img.shields.io/github/v/tag/InauguralSystems/EigenMiniSat?label=version)](https://github.com/InauguralSystems/EigenMiniSat/tags)
+[![version](https://img.shields.io/github/v/tag/InauguralSystems/EigenMiniSat?label=version&sort=semver)](https://github.com/InauguralSystems/EigenMiniSat/tags)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-EigenMiniSat is a MiniSat-targeted SAT solver and benchmark suite written in
-EigenScript. The point is twofold:
+A SAT solver written in [EigenScript](https://github.com/InauguralSystems/EigenScript).
+Give it a formula in conjunctive normal form and it finds an assignment that
+makes the formula true, or proves that there is none. It works on the command
+line and as a package for EigenScript programs, and its answers can be checked
+without trusting it: a satisfying assignment against the formula, a refutation
+with [drat-trim](https://github.com/marijnheule/drat-trim).
 
-- port a well-known working solver toward MiniSat-style CDCL
-- create repeatable benchmarks that expose EigenScript language/runtime gaps
+The solver is a modern CDCL solver in the line of
+[MiniSat](https://github.com/niklasso/minisat): two watched literals, learnt
+clauses with recursive minimization, activity-ordered decisions, restarts,
+deletion of learnt clauses by glue, incremental solving under assumptions. See
+[Speed](#speed) for what to expect of it.
 
-Stress paths should not hide EigenScript gaps with local bypasses. When a
-possible workaround is useful, EigenMiniSat should keep it as a comparison
-benchmark and turn the pressure into a root or library decision.
+## Getting started
 
-It started from a correct DPLL baseline with DIMACS parsing, fixtures, and
-generated benchmark families. Watched literals, clause activity, VSIDS-style
-variable ordering, learnt clauses, and database reduction have since landed
-(see Scope below).
-
-## Usage
-
-**Prerequisite for proof checks:** `tests/run_proof_check.sh` requires
-`drat-trim`. Install it with
-`git clone --depth 1 https://github.com/marijnheule/drat-trim /tmp/drat-trim && cc -O2 -o /tmp/drat-trim/drat-trim /tmp/drat-trim/drat-trim.c`,
-then put it on `PATH` or set `DRAT_TRIM=/tmp/drat-trim/drat-trim`. A missing
-checker is reported as `SKIP: drat-trim not installed` with exit status 3.
+You need EigenScript 0.49.1 or later in the 0.x series, built from source with a
+C compiler and make. EigenMiniSat is tested on Linux.
 
 ```bash
-../EigenScript/src/eigenscript minisat.eigs tests/fixtures/simple_sat.cnf
-../EigenScript/src/eigenscript minisat.eigs --watched tests/fixtures/simple_sat.cnf
-../EigenScript/src/eigenscript minisat.eigs --persistent tests/fixtures/simple_sat.cnf
-../EigenScript/src/eigenscript minisat.eigs --cdcl tests/fixtures/simple_sat.cnf
-../EigenScript/src/eigenscript minisat.eigs --gf2 tests/corpus/xor_ladder_sat.cnf
-../EigenScript/src/eigenscript minisat.eigs --bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --restart-bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --phase-bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --heuristic-bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --copy-bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --storage-bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --metadata-bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --parse-bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --scan-parse-bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --diagnostic-bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --file-bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --corpus-bench [--manifest tests/corpus/manifest.txt]
-../EigenScript/src/eigenscript minisat.eigs --random-bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --proof-bench --size 1
-../EigenScript/src/eigenscript minisat.eigs --cdcl --proof out.drat tests/corpus/pigeonhole_4_3.cnf
-tests/run_smoke.sh
-tests/run_proof_check.sh
-benchmarks/run_trends.sh quick 1
-benchmarks/run_trends.sh evidence 2 /tmp/eigenminisat-evidence.log
-benchmarks/summarize_trend.sh /tmp/eigenminisat-evidence.log
+git clone --branch v0.49.1 https://github.com/InauguralSystems/EigenScript.git
+make -C EigenScript
+export PATH="$PWD/EigenScript/src:$PATH"
+
+git clone https://github.com/InauguralSystems/EigenMiniSat.git
+cd EigenMiniSat
+eigenscript minisat.eigs --model tests/fixtures/simple_sat.cnf
 ```
 
-The CLI prints MiniSat-like `s SATISFIABLE` or `s UNSATISFIABLE` lines for CNF
-files, plus baseline counters. Benchmarks print `scan`, `watched`,
-`persistent`, and `cdcl` lines per generated case with elapsed milliseconds,
-variable count, clause count, decisions, propagations, and conflicts. The CDCL
-line also reports learnt clauses, backjumps, conflict-resolution steps, variable
-activity bumps/decays, heap operation counters, and learnt-clause database
-counters. CDCL output also includes restart and phase-saving counters.
-The experimental GF(2) arm is off by default. `--gf2` enables CMS09-style
-recognition of complete XOR clause sets through arity 8 and prints the number
-of XORs and their clause coverage. It reduces those XORs to RREF, immediately
-answers on `0 = 1`, and otherwise adds implied units and equivalences before
-the existing solver runs. The `certificate=` field says
-what backs the answer: `certified` means `--cdcl --proof` wrote a DRAT file that
-refutes the input CNF, `uncertified` means the refutation rests on elimination
-(`0 = 1`, or derived clauses the CNF does not contain) so no DRAT file is
-written, `none` means no proof was recorded, and `model-verified` means the SAT
-model was checked against the original clauses. For a checkable proof of an
-`uncertified` answer, rerun without `--gf2`. `tools/xor_census.sh` reports
-the manifest-derived corpus population and the registered positive and
-negative controls.
-Clause-store counters show store-to-list copies, store-native conflict-analysis
-scans, any remaining analysis list rebuilds, and direct compaction copies.
-Compaction counters show when deleted learnt clauses are deferred or physically
-removed, how many deleted clauses remain pending, and when watch lists are rebuilt.
-`--restart-bench` compares the default geometric CDCL restart schedule with a
-Luby schedule on the same generated cases and reports restart budgets, restart
-indexes, cancellations, compaction, and elapsed milliseconds.
-`--phase-bench` compares saved phase decisions with fixed positive and fixed
-negative polarity on the same generated cases, reporting phase save/flip and
-positive/negative decision counters.
-`--heuristic-bench` sweeps combined restart and polarity policies across
-pigeonhole, complete-graph coloring, and XOR pressure cases, then prints
-per-policy counters plus per-case decision/conflict/restart ranges.
-`--copy-bench` runs conflict-heavy generated cases through tight restart and
-polarity policies, then reports store-to-list copy, store-native analysis scan,
-remaining analysis rebuild, deferred compaction, watch-table rebuild, and direct
-compaction-copy counters for deciding whether clause references should
-stay local or become an EigenScript root primitive. It includes larger evidence
-cases and lazy no-physical-compaction variants beside the default deferred
-policy so larger cases can expose the copy/rebuild tradeoff directly. Summary
-delta lines compare deferred and lazy maxima for compaction copies, watch
-rebuilds, pending deleted clauses, and trail replays.
-`--storage-bench` builds a solver-local clause-store adapter beside the
-existing list-of-lists representation and compares list scanning, arena build,
-flat scanning, adapter-mediated access, CDCL-style watch seeding,
-reconstruction, deletion compaction, and reason-reference remapping costs. It
-also prints per-case adapter overhead deltas for scan, watch seeding, and
-compaction before treating arena pressure as a root request. Inline adapter
-scan and watch-seeding rows use the same clause-store shape without helper
-calls in the hot literal loop, separating data-shape pressure from helper-call
-pressure.
-`--metadata-bench` builds synthetic learnt-clause pressure, runs database
-reduction, compacts deleted clauses, then runs repeated learnt-churn waves with
-pinned reason references. It reports allocation, deletion, locked-clause, watch
-rebuild, reason remap, direct compaction-copy, and trail replay counters
-without needing a larger external CNF.
-`--parse-bench` emits larger generated DIMACS fixtures, parses the generated
-text back through the DIMACS parser, then solves the parsed clauses with CDCL.
-`--scan-parse-bench` compares the current split/trim parser, a
-character-scanning parser that shares the same diagnostics and output shape,
-and C-backed token paths built on EigenScript `scan_int_tokens` and
-`scan_ints`. The `scan_int_tokens` path keeps token text/spans while adding
-integer validity and value metadata for diagnostics. The `scan_ints` path is
-intentionally for validated DIMACS-style input and benchmark pressure.
-`--diagnostic-bench` feeds malformed DIMACS text into the split/trim,
-character-scanning, and token-span diagnostic parsers and reports error counts,
-diagnostic text lengths, and checksums.
-`--file-bench` writes the same generated fixtures through EigenScript temp-file
-I/O, reparses them with `parse_dimacs_file`, removes the temp file, then solves
-the parsed clauses with CDCL.
-`--corpus-bench` loads checked-in DIMACS files from a pipe-delimited manifest.
-The default corpus covers comments, multiline clauses, multi-clause lines,
-graph coloring, pigeonhole, wide clauses, and parity/XOR SAT/UNSAT instances.
-It also includes a small vendored structural corpus under
-`tests/corpus/vendor/` with provenance notes for larger self-contained pressure.
-`tests/check_corpus_diversity.py` normalizes every manifest formula and rejects
-identical clause sets assigned to different families.  The two odd-wheel
-coloring fixtures are regenerated with
-`python3 tests/generate_graph_coloring_corpus.py`.
-For each case it compares split/trim parsing, character scanning,
-integer-aware token spans, and the C-backed `scan_ints` path before solving
-with CDCL.
-`--random-bench` generates random 3-SAT instances at the hard phase-transition
-clause/variable ratio and solves them with CDCL, reporting per-case SAT/UNSAT
-status and solver counters for search pressure on unstructured input.
-`--proof-bench` measures the *shape* of the refutation rather than the time to
-find it. On an UNSAT instance CDCL emits a resolution refutation — conflict
-analysis is resolution and the learnt-clause sequence is the proof — so the run
-reports three axes together: size (`size_resolutions`, `size_learnt_lits`,
-`size_learnts`), clause space (`space_peak_learnts`, the high-water mark rather
-than the surviving count), and depth (`depth_max_level`). Each family is a
-ladder so growth is visible in one run, and a `proof ladder` summary line gives
-the per-step size ratios. The three axes trade against each other, so a policy
-that wins on size can lose on space — that tradeoff is the point of the mode
-and a conflicts-only view hides it. Not part of `tests/run_smoke.sh`: the hard
-families cost seconds per solve, so it runs as its own CI step (~18s at size 1).
+This prints:
 
-## Proofs and the UNSAT oracle
+```
+c vars=3 clauses=3 read_seconds=0.001
+c cdcl: decisions=2 propagations=3 conflicts=0 restarts=0 learnts=0 learnt_literals=0 minimized_literals=0 resolutions=0 active_learnts=0 peak_learnts=0 max_level=2 reductions=0 learnts_deleted=0 fixed=0 seconds=0.008
+s SATISFIABLE
+v 1 2 3 0
+```
 
-A SAT answer self-verifies — check the model against the clauses. An UNSAT
-answer has nothing to check it, so a bug that over-prunes the search reports
-`s UNSATISFIABLE` and the whole suite still passes. `--proof` closes that hole:
+If it says `undefined variable 'false'` instead, the `eigenscript` that your
+shell finds is an older one.
+
+## Command line
+
+```
+eigenscript minisat.eigs [OPTION]... FILE
+```
+
+`FILE` is a formula in DIMACS CNF; `-` reads standard input. The output follows
+the rules of the SAT Competition:
+
+| Line | Meaning | Exit status |
+|---|---|---|
+| `s SATISFIABLE` | there is a satisfying assignment; `--model` prints it as `v` lines | 10 |
+| `s UNSATISFIABLE` | there is none | 20 |
+| `s UNKNOWN` | a limit was reached; a `c stopped:` line says which | 0 |
+| no `s` line | something is wrong, for example with the file; stderr says what | 1 |
+
+Lines that start with `c` are comments: the size of the formula, the counters
+of the search and the time in seconds. `--quiet` leaves them out.
+
+| Option | Effect |
+|---|---|
+| `--model` | print the satisfying assignment |
+| `--proof PATH` | write a DRAT refutation to `PATH`, replacing the one that is there |
+| `--time-limit SEC` | stop after about `SEC` seconds of reading and solving |
+| `--conflict-limit N` | stop after `N` conflicts; this limit is the same on every machine |
+| `--gf2` | first solve the XOR constraints in the formula, see [below](#parity-constraints) |
+| `--verbose` | print the counters every few seconds |
+
+`--help` lists the rest: the search options, three DPLL solvers kept as
+baselines, and the benchmarks, which [`benchmarks/README.md`](benchmarks/README.md)
+describes.
+
+**What it reads.** Comment lines may stand anywhere, and the lines `%` and `0`
+may follow the formula, as in the SATLIB archives. A clause without literals
+makes a formula unsatisfiable. Everything else has to be exact: a word that is
+not an integer, a literal beyond the declared variables or a clause count that
+does not match is an error with a line number, never a guess. Decompress a file
+on the way in: `gzip -dc FILE | eigenscript minisat.eigs -`.
+
+**Limits.** 4,999,999 variables, just under 10,000,000 literals and clause ends
+together, 512 MiB of text. When learnt clauses fill the clause storage, the
+solver deletes them early; it answers `s UNKNOWN` if the formula leaves too
+little room for that. The time limit counts from the start, but it cannot end
+the reading of the file or the preparation of the search, which take about 1.8
+seconds together for 600,000 clauses on a 2.1 GHz Xeon. To limit memory, use
+`ulimit -v`: the runtime then ends with status 71 and `out of memory` on stderr.
+The runtime's own `EIGS_MAX_HEAP` (a number of bytes) ends the solver with
+status 1 instead, but it does not count everything the runtime uses, and under
+it the runtime compiles nothing, so the solver takes about twice as long.
+
+## Checking an answer
+
+A satisfying assignment is checked against the formula before `s SATISFIABLE`
+is printed. An `s UNSATISFIABLE` can be checked by a program that shares no code
+with this one:
 
 ```bash
-../EigenScript/src/eigenscript minisat.eigs --cdcl --proof out.drat problem.cnf
-drat-trim problem.cnf out.drat        # require rc 0 AND its s VERIFIED verdict
+eigenscript minisat.eigs --proof refutation.drat tests/corpus/pigeonhole_4_3.cnf
+drat-trim tests/corpus/pigeonhole_4_3.cnf refutation.drat    # prints "s VERIFIED"
 ```
 
-The emitted DRAT proof is one line per learnt clause plus a final empty clause,
-and `drat-trim` — which shares no code with this solver — checks it
-independently. `tests/run_proof_check.sh` runs this across the UNSAT corpus in
-CI, including a planted-fault case that removes lemmas from a valid proof and
-requires the checker to *reject* it. Without that negative control, a
-misconfigured checker would pass everything.
+The solver keeps the proof in memory and writes it when the search has ended,
+before the `s` line appears, so `PATH` has to be a file and not a pipe. If there
+is a file already, it must look like a proof: a mistyped path does not cost you
+a formula. To see that, the solver reads the whole file, so one of more than
+512 MiB has to be removed first. The file stays empty when the formula was not
+refuted, and when the refutation uses what `--gf2` derived, because a checker
+only knows the clauses in the file.
 
-Proof recording is additions-only, with no `d` deletion lines. Deletions are a
-checker-speed optimization and never a soundness requirement: withholding them
-leaves the checker with a superset of our clauses, which can only make a RUP
-check succeed, never fail. Verification requires exit status 0 and exactly one
-`s VERIFIED` status after splitting output on both CR and LF. `s TIMEOUT`, any
-`MEMOUT`, `s NOT VERIFIED`, and missing or ambiguous verdicts all fail closed.
-The CR split matters because line-anchored greps do not see drat-trim's
-CR-prefixed verdict.
+## Parity constraints
 
-[`benchmarks/compare_native.py`](benchmarks/NATIVE_TIMING.md) compares a prebuilt
-EMS AOT executable with native MiniSat on validated identical CNFs: five external
-process wall samples, median/range, policy labels and binary/source provenance.
-An optional second AOT executable joins the same schedule for measured A/B work.
-Its explicit certificate-validation mode keeps the 3x3/4x4 VM anchors and uses
-DRAT proofs or checked SAT models for larger rungs, with separate evidence labels
-and bounded proof-off pilots before timing.
+CNF writes a XOR of *k* variables as 2^(*k*-1) clauses, and there are small
+systems of XORs that no CDCL solver refutes in reasonable time. `--gf2` finds
+the XORs of up to eight variables in a formula and solves them by elimination
+over GF(2) before the search. A contradiction among them is the answer;
+otherwise the search gets the variables they fix and the pairs they make equal
+or opposite, as clauses added to the formula. Under a time limit all this gets
+half of the time that is left after reading. One group of XORs that share
+variables gets at most 128 MB, which holds 27,000 XORs over as many variables,
+and fewer over more. When either runs out, the `c gf2:` line says
+`complete=false` and the search has to find the rest. Without a time limit a
+large dense group can take long: on a 2.1 GHz Xeon, 10,000 XORs of six variables
+chosen at random out of 10,000 take about 55 seconds, and the time grows faster
+than the square of the group's size.
 
-`benchmarks/run_trends.sh` records selected pressure outputs to ignored
-timestamped logs under `benchmarks/runs/`. The default `quick` profile runs
-solver tests, metadata compaction, copy pressure, scan parser comparison, and
-the manifest corpus plus clause storage pressure. The `evidence` profile adds
-generated fixture parse/text-build pressure and malformed-DIMACS diagnostics,
-defaults to size `2` for bounded larger-case pressure, then appends a compact
-summary of copy, metadata, storage, parser, diagnostic, corpus, and text-build
-totals plus decision flags and active candidate-decision rows, including
-whether the root-backed text builder beat repeated concat on that run; the
-`full` profile runs every benchmark mode.
-`docs/EIGENSCRIPT_FEEDBACK.md` tracks which benchmark pressure points currently
-look like EigenScript root/runtime candidates, standard-library candidates, or
-EigenMiniSat-local work.
+It helps where XORs meet, as in Tseitin formulas, parity problems and
+cryptography. A formula without any takes about 0.15 seconds longer for every
+100,000 clauses, and a tenth more memory. The option is off by default because
+its refutations have no DRAT proof.
 
-## Scope
+## Using it from EigenScript
 
-Current:
+```bash
+eigenscript --pkg add InauguralSystems/eigenminisat https://github.com/InauguralSystems/EigenMiniSat.git
+```
 
-- DIMACS CNF parsing
-- DPLL with unit propagation
-- MiniSat-style literal encoding for watch-list indexing
-- watched-literal propagation path for correctness and benchmark comparison
-- persistent watched trail/backtracking path
-- first CDCL path with reason/level arrays, learnt clauses, and backjumping
-- budgeted, resumable CDCL sessions (`cdcl_begin`/`cdcl_step`) for
-  cooperative hosts; the one-shot solve is re-derived from them
-- EigenScript stdlib integer vectors for fixed CDCL reason, level, phase, and
-  heap-position state
-- MiniSat-style variable activity and a binary heap order structure for CDCL
-- learnt-clause metadata, activity, locked-clause protection, and lazy reduction
-- saved/fixed phase polarity benchmarks, geometric restarts, and Luby restart benchmarks
-- combined restart/polarity heuristic stress benchmarks
-- conflict-copy pressure benchmarks over clause-store CDCL counters
-- larger copy-pressure evidence cases with deferred-vs-lazy delta summaries
-- eager deleted-clause compaction with reason remapping and watch rebuild/replay
-- flat clause arena benchmark for compact clause/vector storage pressure
-- solver-local clause-store adapter for clause references, watch seeding, and
-  compaction mapping pressure
-- CDCL propagation, conflict analysis, learnt insertion, reduction, and
-  compaction over the solver-local clause-store adapter
-- store-native CDCL conflict analysis over clause references
-- deferred CDCL clause-store compaction with watch-table rebuild and trail replay
-- lazy CDCL compaction policy for no-physical-compaction benchmark comparisons
-- clause-store copy/native-scan/rebuild counters for conflict analysis and
-  direct compaction-copy pressure
-- synthetic learnt metadata compaction and churn benchmark pressure
-- larger generated DIMACS fixture families for parser and scale pressure
-- file-backed generated DIMACS fixtures for write/read/temp cleanup pressure
-- manifest-driven DIMACS corpus fixtures for real file-shape coverage
-- small vendored structural corpus fixtures with provenance notes
-- lightweight trend runner for repeatable pressure snapshots
-- evidence trend profile for bounded larger-case decision runs
-- active candidate-decision rows in evidence summaries
-- root-pressure feedback ledger for EigenScript/std-lib/local decisions
-- DIMACS parser diagnostics for header/count/token problems
-- character-scanning DIMACS parser comparison path
-- malformed DIMACS diagnostic benchmark pressure
-- C-backed `scan_ints` DIMACS parser comparison path
-- fixture correctness tests
-- generated benchmark families
-- random 3-SAT generator at the phase-transition ratio for search pressure
+A version tag at the end of that command pins the version.
 
-Next:
+A clause is a list of literals: `3` says that variable 3 is true, `-3` that it
+is false. Variables are numbered from 1.
 
-- keep deferred compaction as the solver default — the deferred-vs-lazy
-  decision closed for deferred on size-2/3 wall-clock evidence
-  (`docs/EIGENSCRIPT_FEEDBACK.md`)
-- follow `decision_candidate` rows from evidence summaries when choosing the
-  next solver-local, standard-library, or root/runtime experiment
-- add true third-party CNF files only when provenance and size are suitable for
-  routine local validation
+```eigenscript
+import eigenminisat
 
-## EigenScript Pressure
+# 1 or 2; if 1 then 3; if 2 then 3
+local clauses is [[1, 2], [-1, 3], [-2, 3]]
+local result is eigenminisat.solve_cnf_cdcl of [3, clauses]
+print of result.status
+for variable in [1, 2, 3]:
+    print of f"{variable} is {result.model[variable] == 1}"
+```
+```output
+SAT
+1 is true
+2 is true
+3 is true
+```
 
-This repo is expected to stress:
+A formula from a file:
 
-- hot integer/list loops
-- signed DIMACS literal conversion to MiniSat-style encoded literal indexes
-- mutable list and dict state
-- recursive search and backtracking
-- parser/string throughput for DIMACS
-- heap and queue library candidates, including pop/reinsert churn
-- allocator behavior under clause metadata, learnt churn, and lazy deletion
-- phase-saving and fixed-polarity decision churn across CDCL cases
-- restart cancellation and phase-saving churn across repeated backtracking
-- combined restart/polarity option sweeps across branch-heavy cases
-- conflict-heavy copy pressure across tight restart and polarity policies
-- restart schedule arithmetic and option plumbing for geometric/Luby comparison
-- clause compaction, watch-table rebuild, and trail-replay overhead
-- no-physical-compaction comparison pressure
-- flat clause arena build/scan/reconstruct/watch-seeding/compaction pressure
-- clause-store adapter lookup, watch seeding, and compaction mapping overhead
-- per-case clause-store adapter overhead deltas
-- inline-vs-helper clause-store overhead deltas
-- helper-mediated hot paths preserved as stress surfaces
-- CDCL clause-store propagation and conflict-analysis access patterns
-- store-to-list copy counts, store-native analysis scans, remaining
-  conflict-analysis rebuild literals, and direct compaction-copy literals
-- deferred deleted-clause pressure and pending deleted clauses
-- synthetic learnt-clause allocation, deletion, compaction, and churn pressure
-- generated DIMACS string throughput and parse-token allocation
-- temp-file write/read/remove overhead around parser throughput
-- parser robustness across checked-in DIMACS formatting variants
-- manifest parsing and corpus-family metadata plumbing
-- repeatable trend-log capture without committing machine-local run output
-- parser diagnostic overhead while validating larger CNF input
-- malformed parser diagnostic text allocation and consistency checks
-- character-at-a-time scanner overhead versus split/trim tokenization
-- C-backed integer scan throughput versus EigenScript-side clause assembly
+```eigenscript
+import eigenminisat
+
+local formula is eigenminisat.parse_dimacs_file of "formula.cnf"
+if formula.ok:
+    print of (eigenminisat.solve_cnf_cdcl of [formula.nvars, formula.clauses]).status
+else:
+    print of formula.errors
+```
+```output
+SAT
+```
+
+A session solves in steps, so that a program can do other work in between, and
+it keeps what it has learnt from one question to the next:
+
+```eigenscript
+import eigenminisat
+
+define answer(session) as:
+    local status is "RUNNING"
+    loop while status == "RUNNING":
+        # at most 1000 decisions and conflicts, then control comes back
+        status is eigenminisat.cdcl_step of [session, 1000]
+    return status
+
+local session is eigenminisat.cdcl_begin of [4, [[1, 2], [-1, 3], [-2, 3]]]
+print of (answer of session)
+
+# The same formula if 3 were false and 4 true. The core names the assumptions
+# that cannot hold together.
+eigenminisat.cdcl_assume of [session, [4, -3]]
+print of (answer of session)
+print of (eigenminisat.cdcl_result of session).core
+
+# Assumptions hold for one solve. Now one more clause:
+eigenminisat.cdcl_add_clause of [session, [-3, -4]]
+print of (answer of session)
+print of (eigenminisat.cdcl_result of session).model[4]
+```
+```output
+SAT
+UNSAT
+[-3]
+SAT
+-1
+```
+
+| Function | Result |
+|---|---|
+| `solve_cnf_cdcl of [nvars, clauses, options]` | the result, solved to the end |
+| `cdcl_begin of [nvars, clauses, options]` | a session |
+| `cdcl_step of [session, budget]` | after at most `budget` decisions and conflicts: `"RUNNING"`, `"SAT"`, `"UNSAT"` or `"UNKNOWN"` |
+| `cdcl_result of session` | a dict: `status`, `model`, `core`, `why_unknown`, `proof` and the counters |
+| `cdcl_assume of [session, literals]` | solve once with these literals true |
+| `cdcl_add_clause of [session, clause]` | add a clause, during a solve or after it |
+| `cdcl_take_proof of session` | the DRAT text recorded since the last call |
+| `cdcl_default_options of null` | the options and their defaults |
+| `model_satisfies of [nvars, clauses, model]` | whether the model satisfies every clause |
+| `parse_dimacs_file of path`, `parse_dimacs_text of text` | a dict: `ok`, `errors`, `nvars`, `nclauses`, `clauses` |
+| `dimacs_text of [nvars, clauses]` | the formula as DIMACS text |
+| `clause_lists of clauses` | parsed clauses as a list of lists |
+
+In a `model`, element *v* is `1` if variable *v* is true and `-1` if it is false;
+element 0 is not used. The clauses of a parsed formula are one buffer with a 0
+after each clause. All functions that take clauses accept that too, and it needs
+much less memory than lists. A file that cannot be read raises an error; a
+damaged formula has `ok` false and the reasons in `errors`.
+
+If the answer `"UNSAT"` rests on assumptions, the proof ends with the clause
+that says so: some assumption in the core is false. To check it, add the
+literals of the core to the formula, one clause for each.
+
+A call that is interrupted, for example because the memory ran out, leaves a
+session with the status `"BROKEN"`. After that, every call but `cdcl_result`
+raises an error, and `cdcl_result` has that status and no model.
+
+`options` is a dict and can be left out. Unknown names and values out of range
+raise an error, and so do literals out of range and formulas beyond the limits
+[above](#command-line).
+
+| Option | Default | Meaning |
+|---|---|---|
+| `restart_policy` | `"ema"` | restart when recent learnt clauses are worse than average; `"luby"` and `"geometric"` follow a schedule, `"none"` never restarts |
+| `restart_first` | `50` | fewest conflicts between restarts, and the unit of the two schedules |
+| `restart_growth` | `1.5` | factor between the intervals of `"geometric"` |
+| `restart_margin` | `1.2` | how much worse than average counts for `"ema"` |
+| `phase_policy` | `"saved"` | the value a decision tries first: `"saved"` and `"saved_negative"` repeat the variable's last value, starting from true and from false; `"positive"` and `"negative"` always use the same one |
+| `var_decay` | `0.95` | how fast the activity of a variable fades, from 0.5 to 0.999 |
+| `reduce_policy` | `"glue"` | delete the worse half of the unused learnt clauses from time to time; `"none"` deletes only those that are always true by then |
+| `reduce_first` | `2000` | conflicts before the first deletion |
+| `reduce_step` | `300` | how much that interval grows each time, at least 1 |
+| `proof` | `false` | record a DRAT refutation |
+| `proof_deletions` | `true` | record deleted clauses in it, which makes checking faster |
+
+The same input and options always give the same search and the same counters.
+`--gf2` and the DPLL solvers are not part of the package.
+
+[`lib/solver.eigs`](lib/solver.eigs) is the whole CDCL solver in one file that
+loads nothing and touches no files. It runs unmodified on the freestanding
+EigenScript runtime; [EigenOS](https://github.com/InauguralSystems/EigenOS)
+builds it into a desktop application.
+
+## Speed
+
+EigenMiniSat is a correct solver first. It runs on the EigenScript VM, which makes
+each step of the search slower than in a native solver. On a 2.1 GHz Xeon with
+EigenScript 0.49.1, against MiniSat 2.2.1 and CaDiCaL 1.7.3 (medians of five runs):
+
+- A satisfiable random formula of 300,000 variables and 800,000 clauses takes 7.0
+  seconds, 0.8 of them to read the file, and 160 MB. MiniSat takes 2.5 seconds and
+  120 MB, CaDiCaL 1.4 seconds and 160 MB.
+- When the search needs many conflicts, EigenMiniSat needs fewer of them than
+  MiniSat but makes 50 to 150 times fewer propagations per second. An
+  unsatisfiable random formula of 200 variables takes 12 seconds against
+  MiniSat's 0.6, and nine pigeons in eight holes 17.5 seconds against 0.2.
+
+So it is the right tool where a solver has to run inside an EigenScript program,
+and not for formulas that take a native solver more than seconds.
+[`benchmarks/README.md`](benchmarks/README.md#times-against-minisat) has the whole
+table and the commands, and [the Tseitin ladder](benchmarks/TSEITIN_LADDER.md) how
+the time grows on formulas that are hard by construction.
+
+## Development
+
+[`CONTRIBUTING.md`](CONTRIBUTING.md) explains how to run the tests and what a
+change needs. The project also serves EigenScript as a demanding program: gaps
+in the language that turn up here are fixed there, and
+[`GAPS.md`](GAPS.md) keeps track of them.
+
+## License
+
+[MIT](LICENSE). One function follows MiniSat; [`NOTICE.md`](NOTICE.md) has its
+copyright notice and license.

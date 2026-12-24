@@ -1,0 +1,155 @@
+# The three baselines (lib/dpll.eigs) against brute force, and at depth.
+
+import harness
+load_file of "../lib/dpll.eigs"
+load_file of "../lib/solver.eigs"
+load_file of "../lib/families.eigs"
+
+local solvers is {
+    "scan": solve_cnf,
+    "watched": solve_cnf_watched,
+    "persistent": solve_cnf_persistent
+}
+
+harness.start of "DPLL"
+
+# ---- Known answers ----
+
+local formulas is [
+    chain_case of [12, 0],
+    chain_case of [12, 1],
+    chain_clause_case of 12,
+    grid_implication_case of [3, 4, 0],
+    grid_implication_case of [3, 4, 1],
+    wide_clause_case of [12, 4, 6],
+    xor_triangle_case of 4,
+    pigeonhole_case of [4, 3],
+    complete_graph_color_case of [4, 3],
+    tseitin_torus_case of [3, 3, 1],
+    {"name": "no variables", "nvars": 0, "clauses": [], "expected": "SAT"},
+    {"name": "no clauses", "nvars": 3, "clauses": [], "expected": "SAT"},
+    {"name": "an empty clause", "nvars": 2, "clauses": [[1, 2], []], "expected": "UNSAT"},
+    {"name": "only an empty clause", "nvars": 0, "clauses": [[]], "expected": "UNSAT"},
+    {"name": "contradicting units", "nvars": 1, "clauses": [[1], [-1]], "expected": "UNSAT"},
+    {"name": "repeated literals", "nvars": 2, "clauses": [[1, 1], [-1, -1, -1, 2], [-2, -2]], "expected": "UNSAT"},
+    {"name": "always true clauses", "nvars": 2, "clauses": [[1, -1], [2, -2, 1]], "expected": "SAT"}
+]
+for name in keys of solvers:
+    for formula in formulas:
+        local result is solvers[name] of [formula.nvars, formula.clauses]
+        harness.check of [f"{name}: {formula.name}", result.status, formula.expected]
+        if result.status == "SAT":
+            harness.check of [f"{name}: {formula.name}, model", model_satisfies of [formula.nvars, formula.clauses, result.model], true]
+
+local pigeons is pigeonhole_case of [4, 3]
+for name in keys of solvers:
+    local result is solvers[name] of [pigeons.nvars, pigeons.clauses]
+    harness.check of [f"{name}: counters", [result.decisions, result.propagations, result.conflicts], [10, 43, 6]]
+    harness.check of [f"{name}: a model has a value for every variable", (solvers[name] of [4, [[1, 2], [-3]]]).model, [0, 1, 1, -1, 1]]
+
+# ---- Random formulas against brute force ----
+
+# 1 when some assignment satisfies every clause. Bit v-1 of `picked` is
+# variable v.
+define satisfiable(nvars, clauses) as:
+    local masks is []
+    for clause in clauses:
+        local asserted is 0
+        local negated is 0
+        for lit in clause:
+            if lit > 0:
+                asserted is asserted | (1 << (lit - 1))
+            else:
+                negated is negated | (1 << (0 - lit - 1))
+        append of [masks, [asserted, negated]]
+    for picked in range of (1 << nvars):
+        local all_hold is 1
+        for mask in masks:
+            if (picked & mask[0]) == 0 and ((~picked) & mask[1]) == 0:
+                all_hold is 0
+                break
+        if all_hold == 1:
+            return 1
+    return 0
+
+seed_random of 7
+local wrong is 0
+local sat is 0
+local decisions is 0
+local rounds is 400
+for round in range of rounds:
+    local nvars is random_between of [1, 9]
+    # short clauses in half of the formulas, longer searches in the others
+    local shortest is random_between of [1, 2]
+    local clauses is []
+    for c in range of (random_between of [0, nvars * 5 * shortest]):
+        append of [clauses, [(random_between of [1, nvars]) * (2 * (random_between of [0, 1]) - 1) for i in range of (random_between of [shortest, shortest + 2])]]
+    local wanted is "UNSAT"
+    if (satisfiable of [nvars, clauses]) == 1:
+        wanted is "SAT"
+        sat += 1
+    # All three decide in the same order and propagate until nothing follows.
+    # One that misses an implied literal gives the right answer more slowly.
+    local steps is []
+    for name in keys of solvers:
+        local result is solvers[name] of [nvars, clauses]
+        decisions += result.decisions
+        append of [steps, result.decisions]
+        if result.status != wanted:
+            wrong += 1
+            harness.fail of f"{name}: {result.status}, brute force says {wanted}: {nvars} {clauses}"
+        elif wanted == "SAT" and not (model_satisfies of [nvars, clauses, result.model]):
+            wrong += 1
+            harness.fail of f"{name}: model {result.model} is wrong: {nvars} {clauses}"
+    if steps[0] != steps[1] or steps[0] != steps[2]:
+        wrong += 1
+        harness.fail of f"decisions differ, {join of [keys of solvers, " "]}: {steps}: {nvars} {clauses}"
+harness.check of [f"{rounds} random formulas: right answers in the same number of decisions", wrong, 0]
+harness.check_true of [f"both answers are common ({sat} SAT), and decisions ({decisions})", sat > rounds / 5 and sat < rounds * 4 / 5 and decisions > 3 * rounds]
+
+# ---- Depth and unused variables ----
+
+# The first clause holds from the first decision on, the second one is open
+# until the last: every variable in between has to be decided.
+local deep is 20000
+local long_clauses is [[v for v in range of [1, deep + 1]], [1 - deep, 0 - deep]]
+for name in ["scan", "persistent"]:
+    local result is solvers[name] of [deep, long_clauses]
+    harness.check of [f"{name}: {deep - 1} open decisions", [result.status, result.decisions], ["SAT", deep - 1]]
+
+local shifted is []
+for clause in pigeons.clauses:
+    local moved is []
+    for lit in clause:
+        if lit > 0:
+            append of [moved, lit + 40]
+        else:
+            append of [moved, lit - 40]
+    append of [shifted, moved]
+for name in keys of solvers:
+    local plain is solvers[name] of [pigeons.nvars, pigeons.clauses]
+    harness.check of [f"{name}: unused variables cost no decisions", solvers[name] of [pigeons.nvars + 40, shifted], plain]
+
+# ---- Bad input raises ----
+
+define error_of(solve, nvars, clauses) as:
+    try:
+        solve of [nvars, clauses]
+    catch e:
+        return f"{e.kind}: {e.message}"
+    return "no error"
+
+local bad is [
+    [2, [[1], [2, 0]], "value: clause 1 has literal 0, outside 1..2"],
+    [2, [[3]], "value: clause 0 has literal 3, outside 1..2"],
+    [2, [[-3]], "value: clause 0 has literal -3, outside 1..2"],
+    [2, [[1.5]], "value: clause 0 has literal 1.5, outside 1..2"],
+    [2, [["1"]], "value: clause 0 has 1, which is not a literal"],
+    [-1, [], "value: the variable count must be a whole number; got -1"],
+    ["2", [], "value: the variable count must be a number; got 2"]
+]
+for name in keys of solvers:
+    for row in bad:
+        harness.check of [f"{name}: {row[0]} {row[1]}", error_of of [solvers[name], row[0], row[1]], row[2]]
+
+harness.finish of null

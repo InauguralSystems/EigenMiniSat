@@ -1,0 +1,479 @@
+# Random formulas and random calls on one CDCL session.
+#
+#   eigenscript tests/fuzz_sessions.eigs [SEED [COUNT]]
+#
+# A session is solved several times, with clauses added and assumptions changed
+# in between and while it runs, under a random policy that restarts and deletes
+# clauses as often as possible. Nine sessions in ten have at most 11 variables
+# and are compared with brute force over every assignment: the answers, and the
+# proof line by line. The others have up to 60, so that they learn and delete
+# many clauses, or up to 110 and little storage, so that they must delete
+# clauses because it is full. They are compared with a new session that gets
+# everything at once.
+#
+# After every twenty sessions comes one with small formulas made of long
+# clauses, also compared with brute force.
+#
+# Session number i depends on SEED + i only: to repeat one, use its seed and a
+# count of 1.
+
+import harness
+load_file of "../lib/solver.eigs"
+load_file of "../lib/families.eigs"
+
+harness.start of "SESSIONS"
+
+# Longer than this only a search that does not end: the longest of 3,000 sessions
+# took 1,300 steps.
+MOST_STEPS is 20000
+
+define one_of(choices) as:
+    return choices[random_between of [0, (len of choices) - 1]]
+
+# ---- The reference: the list of all assignments that satisfy the clauses.
+# ---- Bit v - 1 of an assignment is variable v.
+
+define satisfies(assignment, clause) as:
+    for x in clause:
+        local bit is (assignment >> ((abs of x) - 1)) & 1
+        if (bit == 1) == (x > 0):
+            return true
+    return false
+
+define those_with(assignments, clause) as:
+    return [a for a in assignments if satisfies of [a, clause]]
+
+# Whether some assignment satisfies the clauses. `models` are those that do, or
+# null for a formula that is too large to list them.
+define has_model(nvars, clauses, assumed, models) as:
+    if models == null:
+        local all is clauses[0:]
+        for x in assumed:
+            append of [all, [x]]
+        return (solve_cnf_cdcl of [nvars, all]).status == "SAT"
+    local live is models
+    for x in assumed:
+        live is those_with of [live, [x]]
+    return (len of live) > 0
+
+# ---- Random input ----
+
+define random_literal(nvars) as:
+    local v is random_between of [1, nvars]
+    if (random_between of [0, 1]) == 0:
+        return 0 - v
+    return v
+
+# Mostly three literals, so that the answers stay mixed. A formula with many
+# variables gets nothing shorter, which would decide it without a search.
+define random_clause(nvars) as:
+    local size is 3
+    local roll is random_between of [0, 39]
+    if nvars > 20:
+        size is 3
+    elif roll == 0:
+        size is 1
+    elif roll < 4:
+        size is 2
+    elif roll < 9:
+        size is random_between of [4, 6]
+    return [random_literal of nvars for i in range of size]
+
+# A few, or up to four more than there are variables, some of them repeated but
+# none the opposite of another.
+define random_assumptions(nvars) as:
+    if (random_between of [0, 3]) > 0:
+        return [random_literal of nvars for i in range of (random_between of [0, 3])]
+    local signs is [one_of of ([1, -1]) for v in range of (nvars + 1)]
+    local chosen is [random_between of [1, nvars] for i in range of (random_between of [4, nvars + 4])]
+    return [v * signs[v] for v in chosen]
+
+define random_options() as:
+    return {
+        "restart_policy": one_of of (["ema", "luby", "geometric", "none"]),
+        "restart_first": random_between of [1, 3],
+        "restart_growth": one_of of ([1, 1.5]),
+        "restart_margin": one_of of ([1, 1.1, 1.2]),
+        "phase_policy": one_of of (["saved", "positive", "negative", "saved_negative"]),
+        "var_decay": one_of of ([0.5, 0.7, 0.95]),
+        "reduce_policy": one_of of (["glue", "none"]),
+        "reduce_first": random_between of [1, 3],
+        "reduce_step": random_between of [1, 2],
+        "proof": random_between of [0, 1],
+        "proof_deletions": random_between of [0, 1]
+    }
+
+# ---- One session ----
+
+# The learnt clauses in storage are those with a glue above 0.
+define stored_learnts(session) as:
+    local n is 0
+    local r is 2
+    loop while r < session.nodes:
+        if session.arena[session.rest[r] - 2] > 0:
+            n += 1
+        r += 2
+    return n
+
+# What is wrong with an answer, or null.
+define mistake_in(answer, nvars, clauses, assumed, models) as:
+    local expected is has_model of [nvars, clauses, assumed, models]
+    if answer.status == "SAT":
+        if not expected:
+            return "SAT, but there is no model"
+        if not (model_satisfies of [nvars, clauses, answer.model]):
+            return "the model does not satisfy the clauses"
+        if not (model_satisfies of [nvars, [[x] for x in assumed], answer.model]):
+            return "the model does not satisfy the assumptions"
+        if (len of answer.core) > 0:
+            return f"SAT with the core {answer.core}"
+        return null
+    if answer.status != "UNSAT":
+        return f"status {answer.status}"
+    if expected:
+        return "UNSAT, but there is a model"
+    for x in answer.core:
+        if not (list_contains of [assumed, x]):
+            return f"the core has {x}, which was not assumed"
+    if has_model of [nvars, clauses, answer.core, models]:
+        return f"the core {answer.core} does not explain the answer"
+    return null
+
+local totals is {"solves": 0, "sat": 0, "unsat": 0, "cores": 0, "conflicts": 0, "restarts": 0, "reductions": 0, "filled": 0, "unknown": 0, "turned": 0, "proofs": 0}
+
+define literals_from(arena, k) as:
+    local found is []
+    loop while arena[k] != 0:
+        append of [found, arena[k]]
+        k += 1
+    return sort of found
+
+# When the solver turns a long clause, the clause must keep all its literals
+# and the one that was found its place.
+local turn is _cdcl_turn
+define _cdcl_turn(ar, front, k) as:
+    local before is literals_from of [ar, front]
+    local found is ar[k]
+    turn of [ar, front, k]
+    if found == 0 or ar[k] != found or (literals_from of [ar, front]) != before:
+        throw of "a long clause changed when it was turned"
+    totals.turned += 1
+
+# The learnt clauses in storage. `name` says what a clause looks like, or what
+# it will look like after a deletion that leaves it: without false literals,
+# and used one round longer ago. If two literals are left, its glue is 1. Such
+# clauses share one mark for their use, which means nothing.
+define learnts_of(s, after_deletion) as:
+    local found is []
+    local r is 2
+    loop while r < s.nodes:
+        local k is s.rest[r]
+        local glue is s.arena[k - 2]
+        if glue > 0:
+            local lits is concat of [[s.olit[r], s.olit[r + 1]], literals_from of [s.arena, k]]
+            local used is s.arena[k - 1]
+            local left is sort of lits
+            local later is [glue, used]
+            if after_deletion:
+                left is [x for x in left if s.val[x] >= 0]
+                if glue > 2 and used > 0:
+                    later is [glue, used - 1]
+                if (len of left) == 2:
+                    later is [1.0, used]
+            if (len of left) == 2:
+                later is later[0:1]
+            append of [found, {
+                "name": f"{left} {later}",
+                "literals": [_cdcl_signed of x for x in lits],
+                "glue": glue,
+                "used": used,
+                "satisfied": (len of [x for x in lits if s.val[x] > 0]) > 0
+            }]
+        r += 2
+    return found
+
+define count_in(counts, name) as:
+    return coalesce of [counts[name], 0]
+
+# The clause that says that a core cannot hold.
+define ruled_out(core) as:
+    return f"{sort of [0 - x for x in core]}"
+
+# What is wrong with the lines that a solve has added to the proof, or null.
+# Every clause in it must be true in each model of the formula, and a deleted
+# one must have been there. `lines` counts the clauses that the proof has so
+# far, and `answers` those that end a solve with the answer "UNSAT".
+define mistake_in_proof(session, lines, answers, models) as:
+    for line in (split of [cdcl_take_proof of session, "\n"]):
+        local words is split of line
+        local name is f"{sort of [num of word for word in words if word != "" and word != "d" and word != "0"]}"
+        if words[0] == "d":
+            if (count_in of [lines, name]) == 0:
+                return f"the proof deletes {name}, which is not there"
+            lines[name] is lines[name] - 1
+        elif line != "":
+            if (len of (those_with of [models, json_decode of name])) < (len of models):
+                return f"{name} in the proof does not follow from the clauses"
+            lines[name] is (count_in of [lines, name]) + 1
+    for name in keys of answers:
+        if (count_in of [lines, name]) == 0:
+            return f"{name} is not in the proof"
+    # Units aside, the learnt clauses in storage are those in the proof.
+    local stored is {}
+    for clause in (learnts_of of [session, false]):
+        local name is f"{sort of clause.literals}"
+        stored[name] is (count_in of [stored, name]) + 1
+        if (count_in of [lines, name]) < stored[name]:
+            return f"{name} is in storage, but not in the proof"
+    if session.options.proof_deletions == 1:
+        for name in keys of lines:
+            if (contains of [name, ","]) and lines[name] > (count_in of [stored, name]) + (count_in of [answers, name]):
+                return f"{name} is in the proof, but not in storage"
+    return null
+
+# Deletion takes satisfied clauses. Of the others, it leaves those with a glue
+# of 1 or 2 and those used lately. It takes the half with the greatest glue of
+# those that are left, or fewer, for some of that half can be satisfied, but one
+# or two both go. A greater glue than 63 counts as 63.
+local reduce is _cdcl_reduce
+define _cdcl_reduce(s) as:
+    local before is learnts_of of [s, true]
+    local waiting is reduce of s
+    local after is {}
+    for clause in (learnts_of of [s, false]):
+        after[clause.name] is (coalesce of [after[clause.name], 0]) + 1
+    define stays(clause) as:
+        local copies is coalesce of [after[clause.name], 0]
+        after[clause.name] is copies - 1
+        return copies > 0
+    local others is []
+    local staying is 0
+    for clause in before:
+        if clause.glue <= 2 or clause.used > 0 or s.options.reduce_policy == "none":
+            if (stays of clause) == clause.satisfied:
+                throw of f"wrongly kept or deleted: {clause}"
+            if clause.glue > 2 and not clause.satisfied:
+                staying += 1
+        else:
+            clause.glue is min of [clause.glue, 63]
+            append of [others, clause]
+    # of two with the same name, the one with the smaller glue stays
+    others is sort_by of [others, (clause) => clause.glue]
+    local kept is []
+    local gone is []
+    for clause in others:
+        if stays of clause:
+            append of [kept, clause.glue]
+            if clause.satisfied:
+                throw of f"wrongly kept: {clause}"
+        elif not clause.satisfied:
+            append of [gone, clause.glue]
+    local half is 0
+    if (len of others) > 2:
+        half is (floor of ((len of others) / 2)) + 1
+    if (len of kept) > half or (len of gone) > (len of others) - half:
+        throw of f"{len of kept} of {len of others} clauses kept and {len of gone} deleted"
+    if (len of kept) > 0 and (len of gone) > 0:
+        if (max of kept) > (min of gone):
+            throw of f"glue {min of gone} deleted, but {max of kept} kept"
+    if waiting != staying + (len of kept):
+        throw of f"it says that {waiting} clauses can go later, not {staying + (len of kept)}"
+    return waiting
+
+# The assignment below changes nothing, but without it the one in run_session
+# would make a new variable (EigenScript#3234).
+local all_cells is _CDCL_MAX_CELLS
+_CDCL_MAX_CELLS is all_cells
+
+define run_session(seed) as:
+    seed_random of seed
+    local small is (random_between of [0, 9]) > 0
+    local nvars is random_between of [5, 11]
+    local ratio is (random_between of [20, 49]) / 10
+    local options is random_options of null
+    local little_room is false
+    if not small:
+        nvars is random_between of [40, 60]
+        ratio is (random_between of [38, 46]) / 10
+        if (random_between of [0, 2]) > 0:
+            nvars is random_between of [90, 120]
+            little_room is true
+            options.reduce_policy is "glue"
+            options.reduce_first is 1000000
+    # in some sessions, the last variables come with the clauses added later
+    local known is nvars - (one_of of ([0, 0, 2, 4]))
+    local clauses is [random_clause of known for i in range of (floor of (known * ratio))]
+    local models is null
+    if small:
+        models is range of (1 << nvars)
+        for clause in clauses:
+            models is those_with of [models, clause]
+    local cells is all_cells
+    if little_room:
+        # a clause of three literals takes four cells
+        cells is 4 * (len of clauses) + (random_between of [150, 1200])
+    local session is cdcl_begin of [nvars, clauses, options]
+    local lines is {}
+    local answers is {}
+    local assumed is []
+    for solve in range of (random_between of [1, 6]):
+        # clauses to add now, later while it runs, or not at all
+        local added is []
+        if solve > 0:
+            added is [random_clause of nvars for i in range of (random_between of [0, 5])]
+        if (random_between of [0, 2]) > 0:
+            assumed is random_assumptions of nvars
+            cdcl_assume of [session, assumed]
+        local steps is 0
+        _CDCL_MAX_CELLS is cells
+        loop while (len of added) > 0 or session.status == "RUNNING":
+            if (len of added) > 0:
+                local clause is added[0]
+                added is added[1:]
+                append of [clauses, clause]
+                if small:
+                    models is those_with of [models, clause]
+                if session.status != "RUNNING":
+                    # a finished solve took its assumptions with it
+                    assumed is []
+                try:
+                    cdcl_add_clause of [session, clause]
+                catch e:
+                    if little_room and (type of e) == "dict" and starts_with of [e.message, "no room for "]:
+                        totals.unknown += 1
+                        return null
+                    throw of e
+            cdcl_step of [session, random_between of [1, 9]]
+            if session.status == "UNSAT":
+                local name is ruled_out of session.core
+                answers[name] is (count_in of [answers, name]) + 1
+            steps += 1
+            if steps == MOST_STEPS:
+                return f"no answer after {steps} steps"
+            if steps > 100:
+                # no more changes: added clauses would end even a search that
+                # goes round in circles
+                continue
+            local change is random_between of [0, 39]
+            if session.status == "RUNNING" and change == 0:
+                added is [random_clause of nvars]
+            elif session.status == "RUNNING" and change == 1:
+                assumed is random_assumptions of nvars
+                cdcl_assume of [session, assumed]
+        _CDCL_MAX_CELLS is all_cells
+        local answer is cdcl_result of session
+        if answer.status == "UNKNOWN" and cells < all_cells:
+            # right if the clauses that are never deleted leave too little room
+            totals.unknown += 1
+            totals.filled += 1
+            if (max of [session.nodes, session.top]) <= 0.875 * cells and session.top + session.nlearnt + 3 <= cells:
+                return f"UNKNOWN, but only {session.top} of {cells} cells are full"
+            return null
+        local mistake is mistake_in of [answer, nvars, clauses, assumed, models]
+        if mistake == null and small and options.proof == 1:
+            mistake is mistake_in_proof of [session, lines, answers, models]
+            totals.proofs += 1
+        if mistake != null:
+            return f"solve {solve}: {mistake}"
+        local stored is stored_learnts of session
+        if answer.active_learnts != stored:
+            return f"solve {solve}: {stored} learnt clauses in storage, active_learnts={answer.active_learnts}"
+        totals.solves += 1
+        if answer.status == "SAT":
+            totals.sat += 1
+        else:
+            totals.unsat += 1
+            if (len of answer.core) > 0:
+                totals.cores += 1
+    for name in ["conflicts", "restarts", "reductions"]:
+        totals[name] += session.stats[name]
+    if cells < all_cells and session.stats.reductions > 0:
+        totals.filled += 1
+    return null
+
+# Every clause of a small formula gets up to 200 more literals, and assumptions
+# make them false in the order in which they stand in the clauses. Then the
+# small formula is left. Either every literal has an assumption, so that learnt
+# clauses are long too, or the first has one and each makes the next one false.
+define run_long_session(seed) as:
+    seed_random of seed
+    local nvars is random_between of [4, 8]
+    local last is nvars + (random_between of [60, 200])
+    local clauses is [random_clause of nvars for i in range of (nvars * (random_between of [2, 5]))]
+    local models is range of (1 << nvars)
+    local long is []
+    local false_ones is [0 - v for v in range of [nvars + 1, last + 1]]
+    if (random_between of [0, 1]) == 0:
+        long is [[v, 0 - (v + 1)] for v in range of [nvars + 1, last]]
+        false_ones is false_ones[0:1]
+    for clause in clauses:
+        models is those_with of [models, clause]
+        local more is range of [nvars + 1, last + 1]
+        for x in clause:
+            local at is random_between of [0, len of more]
+            append of [more, x]
+            local i is (len of more) - 1
+            loop while i > at:
+                more[i] is more[i - 1]
+                i -= 1
+            more[at] is x
+        append of [long, more]
+    local session is cdcl_begin of [last, long, random_options of null]
+    for solve in range of 3:
+        local assumed is [random_literal of nvars for i in range of (random_between of [0, 2])]
+        cdcl_assume of [session, concat of [false_ones, assumed]]
+        loop while (cdcl_step of [session, random_between of [1, 9]]) == "RUNNING":
+            local running is true
+        local answer is cdcl_result of session
+        if answer.model != null:
+            answer.model is answer.model[0:(nvars + 1)]
+        answer.core is [x for x in answer.core if (abs of x) <= nvars]
+        local mistake is mistake_in of [answer, nvars, clauses, assumed, models]
+        if mistake != null:
+            return f"long clauses, solve {solve}: {mistake}"
+    if (len of false_ones) > 1:
+        # every clause has all the further literals, so whatever follows has too
+        for clause in (learnts_of of [session, false]):
+            if (len of [x for x in clause.literals if x > nvars]) != last - nvars:
+                return f"long clauses: {clause.literals} does not follow from them"
+    return null
+
+define error_text(e) as:
+    if (type of e) == "dict":
+        return f"error: {e.message}"
+    return f"error: {e}"
+
+local seed is 1
+local count is 1000
+local argv is args of null
+if (len of argv) > 0:
+    seed is num of argv[0]
+if (len of argv) > 1:
+    count is num of argv[1]
+
+for i in range of count:
+    local mistake is null
+    try:
+        mistake is run_session of (seed + i)
+        if mistake == null and (seed + i) % 20 == 0:
+            mistake is run_long_session of (seed + i)
+    catch e:
+        mistake is error_text of e
+    if mistake != null:
+        harness.fail of f"seed {seed + i}: {mistake}"
+        print of f"  repeat it with: eigenscript tests/fuzz_sessions.eigs {seed + i} 1"
+print of f"{count} sessions from seed {seed}: {join of [[f"{name}={totals[name]}" for name in keys of totals], " "]}"
+harness.check_true of ["at least one session", count > 0]
+# A run that hardly reaches these cannot find what they get wrong. These are
+# the least rates per session of three runs of 2000 (2026-12-24), rounded down.
+# A count is checked where a run must reach it 30 times at that rate, against a
+# quarter of that: chance falls so short less than once in a hundred million
+# runs, and a path that stopped being reached never reaches that far.
+local rates is {"solves": 3.4, "sat": 1.8, "unsat": 1.5, "cores": 0.5, "conflicts": 22, "restarts": 3.3, "reductions": 0.55, "filled": 0.02, "unknown": 0.004, "turned": 0.55, "proofs": 1.8}
+for name in keys of totals:
+    local expected is rates[name] * count
+    if expected >= 30:
+        if totals[name] < expected / 4:
+            print of f"  {name}: {totals[name]} in {count} sessions from seed {seed}, where about {floor of expected} were expected"
+        harness.check_true of [f"{name} covered", totals[name] >= expected / 4]
+harness.finish of null

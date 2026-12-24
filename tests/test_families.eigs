@@ -1,0 +1,115 @@
+# The formula generators (lib/families.eigs): a benchmark number only means
+# something if the formula is what its name says.
+
+import harness
+load_file of "../lib/families.eigs"
+load_file of "../lib/solver.eigs"
+
+harness.start of "FAMILIES"
+
+# How often each number occurs, as a sorted list of the different counts.
+define counts_of(numbers) as:
+    local seen is {}
+    for x in numbers:
+        seen[f"{x}"] is (coalesce of [seen[f"{x}"], 0]) + 1
+    local counts is {}
+    for name in keys of seen:
+        counts[f"{seen[name]}"] is seen[name]
+    return sort of [counts[name] for name in keys of counts]
+
+# ---- Tseitin formulas ----
+#
+# Every edge must belong to exactly two vertices. Adding up the constraints of
+# all vertices then cancels every edge and leaves 0 = the sum of the charges,
+# which is the whole reason why an odd charge is unsatisfiable. A generator
+# that breaks this can still give unsatisfiable formulas, of another kind.
+
+for side in [[3, 3], [3, 4], [4, 3], [4, 4], [5, 5], [3, 7], [6, 4]]:
+    local rows is side[0]
+    local cols is side[1]
+    local ends is []
+    local degrees is []
+    local shared is []
+    for row in range of rows:
+        for col in range of cols:
+            local edges is tseitin_vertex_edges of [row, col, rows, cols]
+            append of [degrees, [len of edges, counts_of of edges]]
+            for edge in edges:
+                append of [ends, edge]
+            local right is tseitin_vertex_edges of [row, (col + 1) % cols, rows, cols]
+            local below is tseitin_vertex_edges of [(row + 1) % rows, col, rows, cols]
+            append of [shared, [len of [e for e in edges if list_contains of [right, e]], len of [e for e in edges if list_contains of [below, e]]]]
+    harness.check of [f"{rows}x{cols} torus: four different edges at every vertex", [d for d in degrees if d != [4, [1]]], []]
+    harness.check of [f"{rows}x{cols} torus: one edge to the right and one down", [s for s in shared if s != [1, 1]], []]
+    harness.check of [f"{rows}x{cols} torus: every edge has two ends", [counts_of of ends, min of ends, max of ends], [[2], 1, 2 * rows * cols]]
+
+# A vertex's clauses forbid exactly the assignments of the wrong parity.
+for charge in range of 2:
+    local clauses is tseitin_parity_clauses of [[1, 2, 3, 4], charge]
+    local wrong is 0
+    for bits in range of 16:
+        local model is [0]
+        for v in range of 4:
+            append of [model, ((bits >> v) & 1) * 2 - 1]
+        if (model_satisfies of [4, clauses, model]) != ((popcount of bits) % 2 == charge):
+            wrong += 1
+    harness.check of [f"a vertex of charge {charge}: eight clauses, right for all assignments", [len of clauses, wrong], [8, 0]]
+
+local odd is tseitin_torus_case of [3, 4, 1]
+local even is tseitin_torus_case of [3, 4, 0]
+harness.check of ["the control differs from the odd torus in one vertex", [len of odd.clauses, odd.clauses[8:] == even.clauses[8:], odd.clauses[0:8] == even.clauses[0:8]], [96, true, false]]
+
+# ---- All families ----
+
+harness.check of ["a chain and one clause over all of it", (chain_clause_case of 3).clauses, [[-1, 2], [-2, 3], [-1, -2, -3], [1]]]
+harness.check of ["wide clauses", (wide_clause_case of [5, 3, 3]).clauses, [[1, -2, 3], [-4, 5, 1], [2, 3, -4]]]
+harness.check of ["XOR triangles, which are no XORs", (xor_triangle_case of 1).clauses, [[1, 2, 3], [-1, 2, 3], [1, -2, 3], [1, 2, -3]]]
+
+define pairs(n) as:
+    return n * (n - 1) / 2
+
+for row in [
+    [chain_case of [9, 0], 9, 10],
+    [chain_case of [9, 1], 9, 10],
+    [chain_clause_case of 9, 9, 10],
+    [grid_implication_case of [3, 5, 0], 15, 2 + 2 * 15 - 3 - 5],
+    [grid_implication_case of [3, 5, 1], 15, 2 + 2 * 15 - 3 - 5],
+    [wide_clause_case of [12, 4, 6], 12, 6],
+    [xor_triangle_case of 5, 15, 20],
+    [pigeonhole_case of [4, 4], 16, 4 + 4 * (pairs of 4) * 2],
+    [pigeonhole_case of [6, 5], 30, 6 + 6 * (pairs of 5) + 5 * (pairs of 6)],
+    [complete_graph_color_case of [4, 4], 16, 4 + 4 * (pairs of 4) * 2],
+    [complete_graph_color_case of [6, 5], 30, 6 + 6 * (pairs of 5) + 5 * (pairs of 6)],
+    [odd, 24, 96],
+    [even, 24, 96]
+]:
+    local case_ is row[0]
+    local result is solve_cnf_cdcl of [case_.nvars, case_.clauses]
+    local holds is case_.expected != "SAT" or (model_satisfies of [case_.nvars, case_.clauses, result.model])
+    harness.check of [f"{case_.name}: its size and its answer", [case_.nvars, len of case_.clauses, result.status, holds], [row[1], row[2], case_.expected, true]]
+
+local mixed is random_3sat_case of [30, 128, 5]
+local odd_ones is [clause for clause in mixed.clauses if (len of clause) != 3 or (counts_of of [abs of x for x in clause]) != [1]]
+harness.check of ["random 3-SAT: three different variables per clause", [len of mixed.clauses, odd_ones], [128, []]]
+local positive is 0
+for clause in mixed.clauses:
+    positive += len of [x for x in clause if x > 0]
+harness.check_true of [f"half of the literals are positive: {positive} of 384", positive > 150 and positive < 234]
+harness.check of ["the same seed gives the same formula", mixed.clauses == (random_3sat_case of [30, 128, 5]).clauses, true]
+harness.check of ["another seed gives another", mixed.clauses == (random_3sat_case of [30, 128, 6]).clauses, false]
+
+# ---- Random numbers ----
+
+define draws(seed, low, high) as:
+    seed_random of seed
+    return [random_between of [low, high] for i in range of 200]
+local flips is {}
+for seed in range of 100:
+    flips[join of [[f"{x}" for x in (draws of [seed, 0, 1])], ""]] is 1
+harness.check of ["100 seeds give 100 sequences of coin flips", len of (keys of flips), 100]
+for bounds in [[0, 1], [1, 6], [-3, 3], [5, 5]]:
+    local seen is {}
+    for x in (draws of [1, bounds[0], bounds[1]]):
+        seen[f"{x}"] is x
+    harness.check of [f"every number from {bounds[0]} to {bounds[1]} and no other", sort of [seen[name] for name in keys of seen], range of [bounds[0], bounds[1] + 1]]
+harness.finish of null

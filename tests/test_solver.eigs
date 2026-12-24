@@ -1,934 +1,495 @@
-# ============================================================
-# EigenMiniSat solver tests
-# ============================================================
+# The CDCL core (lib/solver.eigs) through its public functions.
+# tests/fuzz_sessions.eigs compares it with brute force on random sessions.
 
-load_file of "lib/int_vector.eigs"
-load_file of "lib/dimacs.eigs"
-load_file of "lib/solver.eigs"
-load_file of "lib/bench.eigs"
+import harness
+load_file of "../lib/solver.eigs"
+load_file of "../lib/families.eigs"
 
-define assert_eq(label, actual, expected) as:
-    if actual != expected:
-        print of f"ASSERT {label}: got {actual}, expected {expected}"
-        assert of [0, label]
-    return 1
+INF is 1e308 * 10
+NAN is INF - INF
 
-define assert_true(label, cond) as:
-    if not cond:
-        print of f"ASSERT {label}: condition was false"
-        assert of [0, label]
-    return 1
+harness.start of "SOLVER"
 
-print of "=== EigenMiniSat solver tests ==="
+define status_of(nvars, clauses) as:
+    return (solve_cnf_cdcl of [nvars, clauses]).status
 
-assert_eq of ["lit encode +1", lit_encode of 1, 0]
-assert_eq of ["lit encode -1", lit_encode of -1, 1]
-assert_eq of ["lit encode +3", lit_encode of 3, 4]
-assert_eq of ["lit encode -3", lit_encode of -3, 5]
-assert_eq of ["lit decode 0", lit_decode of 0, 1]
-assert_eq of ["lit decode 1", lit_decode of 1, -1]
-assert_eq of ["lit decode 4", lit_decode of 4, 3]
-assert_eq of ["lit decode 5", lit_decode of 5, -3]
-assert_eq of ["lit neg index +3", lit_neg_index of 4, 5]
-assert_eq of ["lit neg index -3", lit_neg_index of 5, 4]
-assert_eq of ["lit encode 0 is invalid", lit_encode of 0, -1]
-watch_slots is make_watch_table of 3
-assert_eq of ["watch slots", len of watch_slots, 6]
-print of "  MiniSat literal encoding: ok"
+# What a call raises, or "no error".
+define error_of(action) as:
+    try:
+        action of null
+    catch e:
+        return f"{e.kind}: {e.message}"
+    return "no error"
 
-assert_eq of ["luby 0", luby_value of 0, 1]
-assert_eq of ["luby 1", luby_value of 1, 1]
-assert_eq of ["luby 2", luby_value of 2, 2]
-assert_eq of ["luby 3", luby_value of 3, 1]
-assert_eq of ["luby 4", luby_value of 4, 1]
-assert_eq of ["luby 5", luby_value of 5, 2]
-assert_eq of ["luby 6", luby_value of 6, 4]
-assert_eq of ["luby 7", luby_value of 7, 1]
-print of "  Luby restart sequence: ok"
+# ---- Small formulas ----
 
-heap_state is {
-    "activity": [0, 1, 5, 5],
-    "order_heap": [],
-    "order_pos": filled_list of [4, -1]
-}
-order_insert of [heap_state, 1, null]
-order_insert of [heap_state, 2, null]
-order_insert of [heap_state, 3, null]
-assert_eq of ["activity heap first", order_pop_best of [heap_state, null], 2]
-assert_eq of ["activity heap tie", order_pop_best of [heap_state, null], 3]
-print of "  activity heap: ok"
+harness.check of ["no variables, no clauses", status_of of [0, []], "SAT"]
+harness.check of ["variables without clauses", status_of of [3, []], "SAT"]
+harness.check of ["an empty clause", status_of of [0, [[]]], "UNSAT"]
+harness.check of ["an empty clause among others", status_of of [2, [[1, 2], [], [1]]], "UNSAT"]
+harness.check of ["a unit", status_of of [1, [[-1]]], "SAT"]
+harness.check of ["contradicting units", status_of of [1, [[1], [-1]]], "UNSAT"]
+harness.check of ["units that empty a clause", status_of of [3, [[1, 2, 3], [-1], [-2], [-3]]], "UNSAT"]
+harness.check of ["all four clauses of two variables", status_of of [2, [[1, 2], [1, -2], [-1, 2], [-1, -2]]], "UNSAT"]
+harness.check of ["repeated literals", status_of of [2, [[1, 1], [-1, -1, -1, 2], [-2, -2]]], "UNSAT"]
+harness.check of ["a clause that is always true", status_of of [2, [[1, -1, 2], [-2]]], "SAT"]
+harness.check of ["whole numbers stored as floats", status_of of [2, [[1.0, -2.0], [2.0]]], "SAT"]
 
-phase_state is {"phase": [1, -1, 1]}
-phase_stats is {"phase_pos_decisions": 0, "phase_neg_decisions": 0}
-assert_eq of ["phase negative decision", decision_lit_cdcl of [phase_state, 1, phase_stats], -1]
-assert_eq of ["phase positive decision", decision_lit_cdcl of [phase_state, 2, phase_stats], 2]
-assert_eq of ["phase negative count", phase_stats.phase_neg_decisions, 1]
-assert_eq of ["phase positive count", phase_stats.phase_pos_decisions, 1]
-print of "  phase decisions: ok"
+local result is solve_cnf_cdcl of [5, [[1], [-1, -2], [4, 2]]]
+harness.check of ["the model covers unused variables", len of result.model, 6]
+harness.check of ["and satisfies the clauses", model_satisfies of [5, [[1], [-1, -2], [4, 2]], result.model], true]
 
-phase_case is xor_triangle_case of 1
-phase_saved is solve_cnf_cdcl_with_options of [phase_case.nvars, phase_case.clauses, {"phase_policy": "saved"}]
-phase_positive is solve_cnf_cdcl_with_options of [phase_case.nvars, phase_case.clauses, {"phase_policy": "positive"}]
-phase_negative is solve_cnf_cdcl_with_options of [phase_case.nvars, phase_case.clauses, {"phase_policy": "negative"}]
-assert_eq of ["saved phase policy", phase_saved.phase_policy, "saved"]
-assert_eq of ["positive phase policy", phase_positive.phase_policy, "positive"]
-assert_eq of ["negative phase policy", phase_negative.phase_policy, "negative"]
-assert_eq of ["phase saved SAT", phase_saved.status, "SAT"]
-assert_eq of ["phase positive SAT", phase_positive.status, "SAT"]
-assert_eq of ["phase negative SAT", phase_negative.status, "SAT"]
-assert_true of ["saved phase saves", phase_saved.phase_saves > 0]
-assert_eq of ["fixed positive no saves", phase_positive.phase_saves, 0]
-assert_eq of ["fixed negative no saves", phase_negative.phase_saves, 0]
-assert_true of ["fixed negative decisions", phase_negative.phase_neg_decisions > 0]
-assert_true of ["fixed negative model", model_satisfies of [phase_case.nvars, phase_case.clauses, phase_negative.model]]
-print of "  phase policies: ok"
+# ---- One buffer of clauses ----
 
-iv_store is clause_store_from_clauses of phase_case.clauses
-iv_state is build_cdcl_state of [phase_case.nvars, iv_store, make_assignment of phase_case.nvars, cdcl_empty_stats of null, null]
-assert_eq of ["int vector reason type", type of iv_state.reason, "buffer"]
-assert_eq of ["int vector level type", type of iv_state.level, "buffer"]
-assert_eq of ["int vector phase type", type of iv_state.phase, "buffer"]
-assert_eq of ["int vector order type", type of iv_state.order_pos, "buffer"]
-assert_eq of ["int vector state flag", iv_state.int_vector_state, 1]
-assert_eq of ["int vector reason default", iv_state.reason[0], -1]
-assert_eq of ["int vector level default", iv_state.level[0], 0]
-assert_eq of ["int vector phase default", iv_state.phase[0], 1]
-print of "  int vector CDCL state: ok"
+local flat is buf_from_list of [1, -2, 0, 2, 3, 0, -3, 0]
+local from_buffer is solve_cnf_cdcl of [3, flat]
+local from_lists is solve_cnf_cdcl of [3, [[1, -2], [2, 3], [-3]]]
+harness.check of ["a buffer gives the same result as lists", from_buffer, from_lists]
+harness.check of ["model_satisfies takes a buffer too", model_satisfies of [3, flat, from_buffer.model], true]
+harness.check of ["an empty buffer", status_of of [2, buffer of 0], "SAT"]
 
-graph_color_case is complete_graph_color_case of [4, 3]
-assert_eq of ["graph color expected", graph_color_case.expected, "UNSAT"]
-assert_eq of ["graph color vars", graph_color_case.nvars, 12]
-assert_eq of ["graph color clauses", len of graph_color_case.clauses, 34]
-graph_color_result is solve_cnf_cdcl_with_options of [graph_color_case.nvars, graph_color_case.clauses, {"restart_policy": "luby", "restart_first": 2, "phase_policy": "negative"}]
-assert_eq of ["graph color cdcl UNSAT", graph_color_result.status, "UNSAT"]
-assert_true of ["graph color conflicts", graph_color_result.conflicts > 0]
-heuristic_cases is heuristic_pressure_cases of 1
-heuristic_policies is heuristic_policy_options of null
-assert_eq of ["heuristic case count", len of heuristic_cases, 3]
-assert_eq of ["heuristic policy count", len of heuristic_policies, 5]
-heuristic_phase_case is xor_triangle_case of 1
-for heuristic_policy in heuristic_policies:
-    heuristic_result is solve_cnf_cdcl_with_options of [heuristic_phase_case.nvars, heuristic_phase_case.clauses, {
-        "restart_policy": heuristic_policy.restart_policy,
-        "restart_first": heuristic_policy.restart_first,
-        "restart_growth": heuristic_policy.restart_growth,
-        "phase_policy": heuristic_policy.phase_policy
-    }]
-    assert_eq of [f"heuristic policy SAT {heuristic_policy.name}", heuristic_result.status, "SAT"]
-    assert_true of [f"heuristic policy model {heuristic_policy.name}", model_satisfies of [heuristic_phase_case.nvars, heuristic_phase_case.clauses, heuristic_result.model]]
-print of "  heuristic stress helpers: ok"
+# ---- model_satisfies ----
 
-copy_cases is copy_pressure_cases of 1
-copy_policies is copy_pressure_policies of null
-assert_eq of ["copy pressure case count", len of copy_cases, 6]
-assert_eq of ["copy pressure policy count", len of copy_policies, 4]
-copy_case is copy_cases[0]
-copy_policy is copy_policies[0]
-copy_larger_pigeon is copy_cases[3]
-copy_larger_graph is copy_cases[4]
-copy_larger_xor is copy_cases[5]
-assert_eq of ["copy pressure larger pigeon", copy_larger_pigeon.name, "pigeonhole-5-4-larger"]
-assert_eq of ["copy pressure larger pigeon expected", copy_larger_pigeon.expected, "UNSAT"]
-assert_eq of ["copy pressure larger graph", copy_larger_graph.name, "k5-4color-larger"]
-assert_eq of ["copy pressure larger graph expected", copy_larger_graph.expected, "UNSAT"]
-assert_eq of ["copy pressure larger xor", copy_larger_xor.name, "xor-triangle-6-larger"]
-assert_eq of ["copy pressure larger xor expected", copy_larger_xor.expected, "SAT"]
-copy_result is solve_cnf_cdcl_with_options of [copy_case.nvars, copy_case.clauses, {
-    "restart_policy": copy_policy.restart_policy,
-    "restart_first": copy_policy.restart_first,
-    "restart_growth": copy_policy.restart_growth,
-    "phase_policy": copy_policy.phase_policy
-}]
-assert_eq of ["copy pressure expected", copy_case.expected, "UNSAT"]
-assert_eq of ["copy pressure result", copy_result.status, "UNSAT"]
-assert_true of ["copy pressure conflicts", copy_result.conflicts > 0]
-assert_true of ["copy pressure store copies", copy_result.store_clause_copies > 0]
-assert_true of ["copy pressure store copy lits", copy_result.store_clause_copy_lits > 0]
-assert_eq of ["copy pressure store copies stay at input", copy_result.store_clause_copies, len of copy_case.clauses]
-assert_eq of ["copy pressure analysis rebuilds removed", copy_result.analysis_rebuilds, 0]
-assert_eq of ["copy pressure analysis rebuild lits removed", copy_result.analysis_rebuild_lits, 0]
-assert_true of ["copy pressure native analysis scans", copy_result.analysis_store_scans > 0]
-assert_true of ["copy pressure native analysis lits", copy_result.analysis_store_lits > 0]
-assert_true of ["copy pressure native learnts", copy_result.analysis_native_learnts > 0]
-assert_eq of ["copy pressure default compact policy", copy_result.compact_policy, "deferred"]
-assert_eq of ["copy pressure deferred compacts", copy_result.compact_runs, 0]
-assert_eq of ["copy pressure deferred compact lits", copy_result.compact_clause_lits, 0]
-assert_eq of ["copy pressure no watch rebuilds", copy_result.watch_rebuilds, 0]
-assert_eq of ["copy pressure no trail replays", copy_result.compact_replays, 0]
-copy_eager_result is solve_cnf_cdcl_with_options of [copy_case.nvars, copy_case.clauses, {
-    "restart_policy": copy_policy.restart_policy,
-    "restart_first": copy_policy.restart_first,
-    "restart_growth": copy_policy.restart_growth,
-    "phase_policy": copy_policy.phase_policy,
-    "compact_policy": "eager"
-}]
-assert_eq of ["copy pressure eager policy", copy_eager_result.compact_policy, "eager"]
-assert_eq of ["copy pressure eager status", copy_eager_result.status, "UNSAT"]
-copy_lazy_result is solve_cnf_cdcl_with_options of [copy_case.nvars, copy_case.clauses, {
-    "restart_policy": copy_policy.restart_policy,
-    "restart_first": copy_policy.restart_first,
-    "restart_growth": copy_policy.restart_growth,
-    "phase_policy": copy_policy.phase_policy,
-    "compact_policy": "lazy",
-    "compact_min_deleted": 1,
-    "compact_waste_percent": 0
-}]
-assert_eq of ["copy pressure lazy policy", copy_lazy_result.compact_policy, "lazy"]
-assert_eq of ["copy pressure lazy status", copy_lazy_result.status, "UNSAT"]
-assert_eq of ["copy pressure lazy compacts", copy_lazy_result.compact_runs, 0]
-assert_eq of ["copy pressure lazy compact lits", copy_lazy_result.compact_clause_lits, 0]
-assert_eq of ["copy pressure lazy no watch rebuilds", copy_lazy_result.watch_rebuilds, 0]
-assert_eq of ["copy pressure lazy no trail replays", copy_lazy_result.compact_replays, 0]
-copy_deeper_case is (copy_pressure_cases of 2)[0]
-copy_deeper_result is solve_cnf_cdcl_with_options of [copy_deeper_case.nvars, copy_deeper_case.clauses, {
-    "restart_policy": copy_policy.restart_policy,
-    "restart_first": copy_policy.restart_first,
-    "restart_growth": copy_policy.restart_growth,
-    "phase_policy": copy_policy.phase_policy
-}]
-assert_eq of ["copy pressure deeper expected", copy_deeper_case.expected, "UNSAT"]
-assert_eq of ["copy pressure deeper result", copy_deeper_result.status, "UNSAT"]
-assert_eq of ["copy pressure deeper no watch rebuilds", copy_deeper_result.watch_rebuilds, 0]
-assert_eq of ["copy pressure deeper no trail replays", copy_deeper_result.compact_replays, 0]
-assert_true of ["copy pressure deeper skips deleted watches", copy_deeper_result.deleted_watch_skips > 0]
-print of "  copy pressure helpers: ok"
+harness.check of ["a wrong model", model_satisfies of [2, [[1, 2], [-1]], [0, 1, 1]], false]
+harness.check of ["a model that is too short", model_satisfies of [2, [[1]], [0, 1]], false]
+harness.check of ["a model that is too long", model_satisfies of [2, [[1]], [0, 1, 1, 1]], false]
+harness.check of ["no model", model_satisfies of [2, [[1]], null], false]
+harness.check of ["no model satisfies an empty clause", model_satisfies of [1, [[]], [0, 1]], false]
+harness.check of ["a buffer without its last 0", error_of of (() => model_satisfies of [2, buf_from_list of [1, 0, 2], [0, 1, 1]]), "value: the last clause does not end with 0"]
 
-# Same rule as the stats fixture below: this enumerates the state fields
-# reduce_learnt_db reads, so a new field is a loud `null` arithmetic failure
-# here rather than a silent default. #86 added the two schedule fields; growth
-# 1 + increment 2 is the pre-#86 +2 step this fixture's expectations assume.
-reduce_state is {
-    "clause_learnt": [0, 1, 1, 1],
-    "clause_deleted": [0, 0, 0, 0],
-    "clause_activity": [0, 0.1, 5, 0.2],
-    "clause_lbd": [1, 4, 3, 5],
-    "reason": [-1, -1, -1],
-    "learnt_limit": 1,
-    "learnt_limit_growth": 1,
-    "learnt_limit_increment": 2,
-    "clause_sort_key": "lbd_major",
-    "lbd_kept_glue": 0
-}
-# #85: this fixture enumerates the stat keys reduce_learnt_db touches. A new
-# counter in the solver is a `null + num` failure here, not a silent zero —
-# keep it in step with cdcl_empty_stats.
-reduce_stats is {
-    "active_learnts": 0,
-    "reduce_runs": 0,
-    "reduce_scans": 0,
-    "reduce_candidates": 0,
-    "reduce_order_bound": 0,
-    "learnt_deleted": 0,
-    "learnt_kept_locked": 0,
-    "watch_rebuilds": 0,
-    "compact_replays": 0,
-    "compact_runs": 0,
-    "compact_removed": 0,
-    "compact_kept": 0,
-    "compact_clause_copies": 0,
-    "compact_clause_lits": 0,
-    "lbd_kept_glue": 0,
-    "lbd_improved": 0
-}
-reduce_clauses is [[1], [1, 2, 3], [1, 0 - 2, 4], [2, 3, 4]]
-reduce_store is clause_store_from_clauses of reduce_clauses
-assert_eq of ["learnt reduce deletes one", reduce_learnt_db of [reduce_store, reduce_state, reduce_stats], 1]
-assert_eq of ["learnt reduce high lbd deleted", reduce_state.clause_deleted[3], 1]
-assert_eq of ["learnt reduce active count", reduce_stats.active_learnts, 2]
-reduce_state.watches is []
-reduce_state.watch_a is []
-reduce_state.watch_b is []
-reduce_state.qhead is 0
-reduce_state.trail is []
-reduce_state.conflict is -1
-compact_store is compact_deleted_clauses of [4, reduce_store, reduce_state, reduce_stats]
-assert_eq of ["learnt compact removes", clause_store_len of compact_store, 3]
-assert_eq of ["learnt compact metadata", len of reduce_state.clause_learnt, 3]
-assert_eq of ["learnt compact runs", reduce_stats.compact_runs, 1]
-assert_eq of ["learnt compact clause copies", reduce_stats.compact_clause_copies, 3]
-assert_true of ["learnt compact copied lits", reduce_stats.compact_clause_lits > 0]
-metadata_churn_test is run_metadata_churn_case of [{
-    "name": "metadata-churn-test",
-    "nvars": 8,
-    "waves": 2,
-    "wave_learnts": 12,
-    "width": 4,
-    "pin_count": 2
-}, 0]
-assert_eq of ["metadata churn waves", metadata_churn_test.waves, 2]
-assert_eq of ["metadata churn learnts", metadata_churn_test.learnts_added, 24]
-assert_eq of ["metadata churn clause allocs", metadata_churn_test.clause_allocs, 32]
-assert_true of ["metadata churn keeps locked clauses", metadata_churn_test.locked_kept > 0]
-assert_true of ["metadata churn reason refs", metadata_churn_test.reason_active > 0]
-print of "  learnt database reduction: ok"
+# ---- Bad input raises ----
 
-storage_case is wide_clause_case of [8, 4, 5]
-storage_arena is flat_clause_arena of storage_case.clauses
-storage_list_summary is clause_list_summary of storage_case.clauses
-storage_flat_summary is flat_clause_summary of storage_arena
-storage_adapter_summary is clause_store_adapter_summary of storage_arena
-storage_inline_summary is clause_store_inline_summary of storage_arena
-assert_eq of ["storage arena offsets", len of storage_arena.offsets, len of storage_case.clauses]
-assert_eq of ["storage arena lits", storage_flat_summary.lits, storage_list_summary.lits]
-assert_eq of ["storage arena checksum", storage_flat_summary.checksum, storage_list_summary.checksum]
-assert_eq of ["storage adapter len", clause_store_len of storage_arena, len of storage_case.clauses]
-assert_eq of ["storage adapter size", clause_store_size of [storage_arena, 0], len of storage_case.clauses[0]]
-assert_eq of ["storage adapter first lit", clause_store_lit of [storage_arena, 0, 0], storage_case.clauses[0][0]]
-assert_eq of ["storage adapter lits", storage_adapter_summary.lits, storage_list_summary.lits]
-assert_eq of ["storage adapter checksum", storage_adapter_summary.checksum, storage_list_summary.checksum]
-assert_eq of ["storage inline adapter lits", storage_inline_summary.lits, storage_list_summary.lits]
-assert_eq of ["storage inline adapter checksum", storage_inline_summary.checksum, storage_list_summary.checksum]
-storage_rebuilt is reconstruct_flat_clauses of storage_arena
-assert_clauses_match of ["storage arena rebuild", storage_case.clauses, storage_rebuilt]
-storage_adapter_rebuilt is clause_store_reconstruct of storage_arena
-assert_clauses_match of ["storage adapter rebuild", storage_case.clauses, storage_adapter_rebuilt]
-storage_watch_summary is flat_watch_seed_summary of [storage_case.nvars, storage_arena]
-assert_true of ["storage arena watch links", storage_watch_summary.links > 0]
-assert_true of ["storage arena watch buckets", storage_watch_summary.occupied > 0]
-storage_adapter_watch is clause_store_seed_watches of [storage_case.nvars, storage_arena]
-assert_eq of ["storage adapter watch links", storage_adapter_watch.links, storage_watch_summary.links]
-assert_eq of ["storage adapter watch a", len of storage_adapter_watch.watch_a, len of storage_case.clauses]
-assert_eq of ["storage adapter watch b", len of storage_adapter_watch.watch_b, len of storage_case.clauses]
-storage_inline_watch is clause_store_inline_seed_watches of [storage_case.nvars, storage_arena]
-assert_eq of ["storage inline adapter watch links", storage_inline_watch.links, storage_watch_summary.links]
-assert_eq of ["storage inline adapter watch a", len of storage_inline_watch.watch_a, len of storage_case.clauses]
-assert_eq of ["storage inline adapter watch b", len of storage_inline_watch.watch_b, len of storage_case.clauses]
-assert_eq of ["storage inline adapter watch buckets", storage_inline_watch.occupied, storage_adapter_watch.occupied]
-storage_delete is storage_delete_mask of (len of storage_case.clauses)
-storage_list_compact is compact_list_clauses_by_mask of [storage_case.clauses, storage_delete.mask]
-storage_flat_compact is compact_flat_clause_arena of [storage_arena, storage_delete.mask]
-storage_adapter_compact is clause_store_compact_by_mask of [storage_arena, storage_delete.mask]
-assert_eq of ["storage compact removed", storage_flat_compact.removed, storage_list_compact.removed]
-assert_eq of ["storage compact kept", storage_flat_compact.kept, storage_list_compact.kept]
-assert_eq of ["storage adapter compact removed", storage_adapter_compact.removed, storage_list_compact.removed]
-assert_eq of ["storage adapter compact kept", storage_adapter_compact.kept, storage_list_compact.kept]
-storage_compact_rebuilt is reconstruct_flat_clauses of storage_flat_compact
-assert_clauses_match of ["storage compact rebuild", storage_list_compact.clauses, storage_compact_rebuilt]
-storage_adapter_compact_rebuilt is clause_store_reconstruct of storage_adapter_compact
-assert_clauses_match of ["storage adapter compact rebuild", storage_list_compact.clauses, storage_adapter_compact_rebuilt]
-storage_refs is storage_reason_refs of (len of storage_case.clauses)
-storage_remapped_refs is remap_reason_refs of [storage_flat_compact.mapping, storage_refs]
-storage_ref_summary is ref_list_summary of storage_remapped_refs
-assert_true of ["storage remap refs", storage_ref_summary.active > 0]
-print of "  flat clause arena helpers: ok"
+local bad_clauses is [
+    ["literal 0", [[1, 0], [2]], "clause 0 has literal 0"],
+    ["a literal above the count", [[1], [4]], "clause 1 has literal 4, outside 1..3"],
+    ["a literal below the count", [[1], [-4]], "clause 1 has literal -4, outside 1..3"],
+    ["a fraction", [[2], [-1.25, 2]], "clause 1 has -1.25, which is not a literal"],
+    ["infinity", [[INF, 2]], "clause 0 has inf, which is not a literal"],
+    ["not a number", [[NAN, 2]], "clause 0 has nan, which is not a literal"],
+    ["a string literal", [["1", 2]], "clause 0 has \"1\", which is not a literal"],
+    ["a missing literal", [[null, 2]], "clause 0 has null, which is not a literal"],
+    ["a clause that is no list", [1, 2], "clause 0 must be a list of literals; got 1"],
+    ["clauses that are text", "1 2 0", "the clauses must be a list of lists, or a buffer"],
+    ["no clauses at all", null, "the clauses must be a list of lists, or a buffer"],
+    ["a buffer that does not end with 0", buf_from_list of [1, -2, 0, 2], "the last clause does not end with 0"],
+    ["a buffer with a literal above the count", buf_from_list of [1, -2, 0, 4, 0], "clause 1 has literal 4, outside 1..3"],
+    ["a buffer with a fraction", buf_from_list of [1.5, 0], "clause 0 has literal 1.5, outside 1..3"]
+]
+for row in bad_clauses:
+    harness.check of [row[0], error_of of (() => cdcl_begin of [3, row[1]]), f"value: {row[2]}"]
 
-simple is parse_dimacs_file of "tests/fixtures/simple_sat.cnf"
-assert_eq of ["simple nvars", simple.nvars, 3]
-assert_eq of ["simple clauses", len of simple.clauses, 3]
-simple_result is solve_cnf of [simple.nvars, simple.clauses]
-assert_eq of ["simple SAT", simple_result.status, "SAT"]
-assert_true of ["simple model satisfies", model_satisfies of [simple.nvars, simple.clauses, simple_result.model]]
-simple_watched is solve_cnf_watched of [simple.nvars, simple.clauses]
-assert_eq of ["simple watched SAT", simple_watched.status, "SAT"]
-assert_true of ["simple watched model satisfies", model_satisfies of [simple.nvars, simple.clauses, simple_watched.model]]
-simple_persistent is solve_cnf_persistent of [simple.nvars, simple.clauses]
-assert_eq of ["simple persistent SAT", simple_persistent.status, "SAT"]
-assert_true of ["simple persistent model satisfies", model_satisfies of [simple.nvars, simple.clauses, simple_persistent.model]]
-simple_cdcl is solve_cnf_cdcl of [simple.nvars, simple.clauses]
-assert_eq of ["simple cdcl SAT", simple_cdcl.status, "SAT"]
-assert_true of ["simple cdcl model satisfies", model_satisfies of [simple.nvars, simple.clauses, simple_cdcl.model]]
-print of "  simple SAT: ok"
+local bad_counts is [
+    ["3", "the variable count must be a number; got \"3\""],
+    [-1, "the variable count must be a whole number; got -1"],
+    [1.5, "the variable count must be a whole number; got 1.5"],
+    [NAN, "the variable count must be a whole number; got nan"],
+    [5000000, "5000000 variables; at most 4999999 are supported"],
+    [4611686018427387904, "4611686018427387904 variables; at most 4999999 are supported"]
+]
+for row in bad_counts:
+    harness.check of [f"{row[0]} variables", error_of of (() => cdcl_begin of [row[0], []]), f"value: {row[1]}"]
 
-store is "outer-store"
-stats is "outer-stats"
-asg is "outer-asg"
-state is "outer-state"
-level is "outer-level"
-analysis is "outer-analysis"
-learned_ci is "outer-learned-ci"
-removed_learnts is "outer-removed-learnts"
-decision_lit is "outer-decision-lit"
-v is "outer-v"
-ci is "outer-ci"
-mark is "outer-mark"
-local_pressure_case is pigeonhole_case of [4, 3]
-local_pressure_result is solve_cnf_cdcl of [local_pressure_case.nvars, local_pressure_case.clauses]
-assert_eq of ["local pressure cdcl UNSAT", local_pressure_result.status, "UNSAT"]
-assert_eq of ["local pressure store sentinel", store, "outer-store"]
-assert_eq of ["local pressure stats sentinel", stats, "outer-stats"]
-assert_eq of ["local pressure asg sentinel", asg, "outer-asg"]
-assert_eq of ["local pressure state sentinel", state, "outer-state"]
-assert_eq of ["local pressure level sentinel", level, "outer-level"]
-assert_eq of ["local pressure analysis sentinel", analysis, "outer-analysis"]
-assert_eq of ["local pressure learned sentinel", learned_ci, "outer-learned-ci"]
-assert_eq of ["local pressure reduce sentinel", removed_learnts, "outer-removed-learnts"]
-assert_eq of ["local pressure decision sentinel", decision_lit, "outer-decision-lit"]
-assert_eq of ["local pressure v sentinel", v, "outer-v"]
-assert_eq of ["local pressure ci sentinel", ci, "outer-ci"]
-assert_eq of ["local pressure mark sentinel", mark, "outer-mark"]
-print of "  CDCL local binding pressure: ok"
+local bad_options is [
+    [{"restart": 1}, "unknown option restart"],
+    [{"restart_policy": "Luby"}, "option restart_policy must be one of ema, luby, geometric, none; got \"Luby\""],
+    [{"restart_first": 0}, "option restart_first must be between 1 and 1000000000; got 0"],
+    [{"restart_first": "5"}, "option restart_first must be a number; got \"5\""],
+    [{"restart_growth": NAN}, "option restart_growth must be between 1 and 1000; got nan"],
+    [{"restart_margin": 0.9}, "option restart_margin must be between 1 and 1000; got 0.9"],
+    [{"phase_policy": "save"}, "option phase_policy must be one of saved, positive, negative, saved_negative; got \"save\""],
+    [{"var_decay": 1}, "option var_decay must be between 0.5 and 0.999; got 1"],
+    [{"reduce_policy": true}, "option reduce_policy must be one of glue, none; got true"],
+    [{"reduce_first": 0}, "option reduce_first must be between 1 and 1000000000; got 0"],
+    [{"reduce_step": 0}, "option reduce_step must be between 1 and 1000000000; got 0"],
+    [{"proof": "0"}, "option proof must be true or false; got \"0\""],
+    [{"proof_deletions": 2}, "option proof_deletions must be true or false; got 2"],
+    [5, "the options must be a dict; got 5"]
+]
+for row in bad_options:
+    harness.check of [f"options {row[0]}", error_of of (() => cdcl_begin of [2, [[1]], row[0]]), f"value: {row[1]}"]
+local least is {"restart_first": 1, "restart_growth": 1, "restart_margin": 1, "var_decay": 0.5, "reduce_first": 1, "reduce_step": 1, "proof": 0}
+local greatest is {"restart_first": 1000000000, "restart_growth": 1000, "restart_margin": 1000, "var_decay": 0.999, "reduce_first": 1000000000, "reduce_step": 1000000000, "proof": 1}
+for options in [least, greatest]:
+    harness.check of [f"options {options}", error_of of (() => cdcl_begin of [2, [[1]], options]), "no error"]
 
-unit_unsat is parse_dimacs_file of "tests/fixtures/unit_unsat.cnf"
-unit_result is solve_cnf of [unit_unsat.nvars, unit_unsat.clauses]
-assert_eq of ["unit UNSAT", unit_result.status, "UNSAT"]
-assert_true of ["unit conflict counted", unit_result.conflicts > 0]
-unit_watched is solve_cnf_watched of [unit_unsat.nvars, unit_unsat.clauses]
-assert_eq of ["unit watched UNSAT", unit_watched.status, "UNSAT"]
-unit_persistent is solve_cnf_persistent of [unit_unsat.nvars, unit_unsat.clauses]
-assert_eq of ["unit persistent UNSAT", unit_persistent.status, "UNSAT"]
-unit_cdcl is solve_cnf_cdcl of [unit_unsat.nvars, unit_unsat.clauses]
-assert_eq of ["unit cdcl UNSAT", unit_cdcl.status, "UNSAT"]
-print of "  unit UNSAT: ok"
+# ---- Loading ----
 
-php is parse_dimacs_file of "tests/fixtures/pigeonhole_3_2.cnf"
-php_result is solve_cnf of [php.nvars, php.clauses]
-assert_eq of ["pigeonhole UNSAT", php_result.status, "UNSAT"]
-php_watched is solve_cnf_watched of [php.nvars, php.clauses]
-assert_eq of ["pigeonhole watched UNSAT", php_watched.status, "UNSAT"]
-php_persistent is solve_cnf_persistent of [php.nvars, php.clauses]
-assert_eq of ["pigeonhole persistent UNSAT", php_persistent.status, "UNSAT"]
-php_cdcl is solve_cnf_cdcl of [php.nvars, php.clauses]
-assert_eq of ["pigeonhole cdcl UNSAT", php_cdcl.status, "UNSAT"]
-assert_true of ["pigeonhole cdcl learns", php_cdcl.learnts > 0]
-assert_true of ["pigeonhole cdcl bumps", php_cdcl.activity_bumps > 0]
-assert_true of ["pigeonhole cdcl heap pops", php_cdcl.order_pops > 0]
-assert_true of ["pigeonhole cdcl heap reinserts", php_cdcl.order_inserts > 0]
-assert_true of ["pigeonhole cdcl clause allocs", php_cdcl.clause_allocs >= (len of php.clauses)]
-assert_eq of ["pigeonhole cdcl learnt allocs", php_cdcl.learnt_allocs, php_cdcl.learnts]
-assert_true of ["pigeonhole cdcl store copies", php_cdcl.store_clause_copies > 0]
-assert_true of ["pigeonhole cdcl store copy lits", php_cdcl.store_clause_copy_lits > 0]
-assert_eq of ["pigeonhole cdcl analysis rebuilds removed", php_cdcl.analysis_rebuilds, 0]
-assert_eq of ["pigeonhole cdcl analysis rebuild lits removed", php_cdcl.analysis_rebuild_lits, 0]
-assert_true of ["pigeonhole cdcl native analysis scans", php_cdcl.analysis_store_scans > 0]
-assert_true of ["pigeonhole cdcl native analysis lits", php_cdcl.analysis_store_lits > 0]
-assert_true of ["pigeonhole cdcl native learnts", php_cdcl.analysis_native_learnts > 0]
-assert_true of ["pigeonhole cdcl clause bumps", php_cdcl.clause_activity_bumps > 0]
-print of "  pigeonhole UNSAT: ok"
+local stored is cdcl_begin of [3, [[1, 1, 2, 3, 3], [1, -1, 2, 3], [1, 2, 1]]]
+harness.check of ["a repeated literal is stored once, and a clause that is always true not at all", [stored.nodes, stored.top], [6, _CDCL_LEARNT_TAIL + 5]]
 
-# CDCL clause-store compaction coverage. The default deferred policy keeps
-# compact_runs at 0 on fixtures this small, so the physical-compaction path
-# (clause-store copy + watch rebuild + trail replay) went unexercised by the
-# correctness suite. Force it with the eager policy on small, fast instances
-# and assert the verdict and a valid model still hold after compaction runs.
-compact_php is pigeonhole_case of [5, 4]
-compact_unsat is solve_cnf_cdcl_with_options of [compact_php.nvars, compact_php.clauses, {"compact_policy": "eager"}]
-assert_eq of ["compaction unsat verdict", compact_unsat.status, "UNSAT"]
-assert_true of ["compaction runs fire", compact_unsat.compact_runs > 0]
-assert_true of ["compaction removes clauses", compact_unsat.compact_removed > 0]
-assert_true of ["compaction rebuilds watches", compact_unsat.watch_rebuilds > 0]
-assert_true of ["compaction replays trail", compact_unsat.compact_replays > 0]
+# Storage starts with 1024 nodes and 4096 cells for literals and must grow in
+# time: here for pairs, two nodes each, and for one long clause.
+local sizes is []
+for n in range of [500, 520]:
+    append of [sizes, cdcl_begin of [2 * n, [[2 * i + 1, 2 * i + 2] for i in range of n]]]
+for n in range of [4080, 4100]:
+    append of [sizes, cdcl_begin of [n, [range of [1, n + 1]]]]
+harness.check of ["storage that grows in time", [cdcl_step of [s, 10000] for s in sizes], ["SAT" for s in sizes]]
+harness.check of ["and knows its size", [s.node_cells + s.arena_cells for s in sizes], [(len of s.nxt) + (len of s.arena) for s in sizes]]
 
-# Compaction is driven by DELETIONS, and #86's instance-sized learnt DB deletes
-# far less: under the shipped sizing this SAT case reduces so rarely that
-# compact_runs never leaves 0, and the path this block exists to exercise goes
-# uncovered. The small-DB schedule is the stress arm for it — the pre-#86
-# constants, kept selectable for exactly this kind of reason. The UNSAT case
-# above still fires under the shipped defaults, so both are covered.
-compact_small_db is {
-    "compact_policy": "eager",
-    "learnt_limit_initial": 4,
-    "learnt_limit_growth": 1,
-    "learnt_limit_increment": 2
-}
-compact_sat_case is gen_random_3sat of [45, 189, 7]
-compact_sat_default is solve_cnf_cdcl_with_options of [compact_sat_case.nvars, compact_sat_case.clauses, {"compact_policy": "eager"}]
-assert_eq of ["compaction sat verdict under shipped sizing", compact_sat_default.status, "SAT"]
-compact_sat is solve_cnf_cdcl_with_options of [compact_sat_case.nvars, compact_sat_case.clauses, compact_small_db]
-assert_eq of ["compaction sat verdict", compact_sat.status, "SAT"]
-assert_true of ["compaction sat runs fire", compact_sat.compact_runs > 0]
-assert_true of ["compaction sat model valid", model_satisfies of [compact_sat_case.nvars, compact_sat_case.clauses, compact_sat.model]]
-print of "  CDCL clause-store compaction: ok"
+# ---- Every policy, with restarts and deletions as often as possible ----
 
-php4 is pigeonhole_case of [4, 3]
-php4_cdcl is solve_cnf_cdcl of [php4.nvars, php4.clauses]
-assert_eq of ["pigeonhole 4-3 cdcl UNSAT", php4_cdcl.status, "UNSAT"]
-assert_eq of ["pigeonhole 4-3 default restart policy", php4_cdcl.restart_policy, "geometric"]
-assert_true of ["pigeonhole 4-3 restarts", php4_cdcl.restarts > 0]
-assert_eq of ["pigeonhole 4-3 restart index", php4_cdcl.restart_index, php4_cdcl.restarts]
-assert_true of ["pigeonhole 4-3 restart cancels", php4_cdcl.restart_cancels > 0]
-assert_true of ["pigeonhole 4-3 phase saves", php4_cdcl.phase_saves > 0]
-assert_eq of ["pigeonhole 4-3 deferred compacts", php4_cdcl.compact_runs, 0]
-assert_eq of ["pigeonhole 4-3 no watch rebuilds", php4_cdcl.watch_rebuilds, 0]
-assert_eq of ["pigeonhole 4-3 no trail replays", php4_cdcl.compact_replays, 0]
-assert_true of ["pigeonhole 4-3 minimize checks", php4_cdcl.minimize_checks > 0]
-assert_true of ["pigeonhole 4-3 minimize removed", php4_cdcl.minimize_removed > 0]
-php4_luby is solve_cnf_cdcl_with_options of [php4.nvars, php4.clauses, {"restart_policy": "luby", "restart_first": 1}]
-assert_eq of ["pigeonhole 4-3 luby UNSAT", php4_luby.status, "UNSAT"]
-assert_eq of ["pigeonhole 4-3 luby policy", php4_luby.restart_policy, "luby"]
-assert_true of ["pigeonhole 4-3 luby restarts", php4_luby.restarts > 0]
-assert_eq of ["pigeonhole 4-3 luby restart index", php4_luby.restart_index, php4_luby.restarts]
-print of "  restart policies: ok"
+define checked(formula, options) as:
+    local answer is solve_cnf_cdcl of [formula.nvars, formula.clauses, options]
+    if answer.status == "SAT" and not (model_satisfies of [formula.nvars, formula.clauses, answer.model]):
+        answer.status is "wrong model"
+    return answer
 
-# #84: variable-activity rescaling. `var_inc` grows as 1 / var_decay^conflicts
-# and, unrescaled, hits the double ceiling on conflict 13,828 — 1e308 + 1e308
-# == 1e308, so further bumps are no-ops, activities tie, and `order_better`
-# falls through to `a < b`: branching becomes static lowest-index-first while
-# the heap keeps running. Rescaling is a pure REPARAMETERISATION: dividing
-# every activity and the increment by the same constant preserves every
-# comparison, so the search must be bit-identical no matter where the limit
-# sits. That invariant is the gate here — it is what makes the rescale safe,
-# and it is cheap. The evidence that the collapse itself is gone needs ~16k
-# conflicts and is banked in BASELINE.md, not run per-suite.
-rescale_ref is solve_cnf_cdcl_with_options of [php4.nvars, php4.clauses, {"var_rescale_limit": 0}]
-assert_eq of ["rescale baseline UNSAT", rescale_ref.status, "UNSAT"]
-assert_eq of ["rescale baseline does not rescale", rescale_ref.var_rescales, 0]
-for rescale_limit in [0.001, 1]:
-    rescale_run is solve_cnf_cdcl_with_options of [php4.nvars, php4.clauses, {"var_rescale_limit": rescale_limit}]
-    assert_eq of [f"rescale limit {rescale_limit} same status", rescale_run.status, rescale_ref.status]
-    assert_eq of [f"rescale limit {rescale_limit} same decisions", rescale_run.decisions, rescale_ref.decisions]
-    assert_eq of [f"rescale limit {rescale_limit} same conflicts", rescale_run.conflicts, rescale_ref.conflicts]
-    assert_eq of [f"rescale limit {rescale_limit} same resolutions", rescale_run.resolutions, rescale_ref.resolutions]
-    assert_true of [f"rescale limit {rescale_limit} fired", rescale_run.var_rescales > 0]
-# A limit above the instance's activity range simply never fires, and the run
-# is identical again — the check is scale-free, not tuned to a magic number.
-rescale_high is solve_cnf_cdcl_with_options of [php4.nvars, php4.clauses, {"var_rescale_limit": 1000}]
-assert_eq of ["rescale limit above range never fires", rescale_high.var_rescales, 0]
-assert_eq of ["rescale limit above range same conflicts", rescale_high.conflicts, rescale_ref.conflicts]
-# The default limit is high enough that a small instance never reaches it, so
-# the fix is inert below threshold — every counter banked before #84 on an
-# instance that stays under 1e100 is unchanged by it.
-rescale_default is solve_cnf_cdcl of [php4.nvars, php4.clauses]
-assert_eq of ["default limit inert on small instances", rescale_default.var_rescales, 0]
-assert_eq of ["default limit same conflicts", rescale_default.conflicts, rescale_ref.conflicts]
-print of "  variable-activity rescaling: ok"
+local hard is [
+    pigeonhole_case of [6, 5],
+    tseitin_torus_case of [3, 3, 1],
+    random_3sat_case of [60, 256, 11],
+    random_3sat_case of [60, 230, 12]
+]
+hard[2].expected is "UNSAT"
+hard[3].expected is "SAT"
+local options_tried is 0
+for restart in ["ema", "luby", "geometric", "none"]:
+    for phase in ["saved", "saved_negative", "positive", "negative"]:
+        for reduce in ["glue", "none"]:
+            local options is {
+                "restart_policy": restart,
+                "restart_first": 2,
+                "phase_policy": phase,
+                "reduce_policy": reduce,
+                "reduce_first": 20,
+                "reduce_step": 5
+            }
+            local summary is []
+            local wanted is []
+            local restarts is 0
+            for formula in hard:
+                local answer is checked of [formula, options]
+                append of [summary, answer.status]
+                append of [wanted, formula.expected]
+                restarts += answer.restarts
+            harness.check of [f"{restart}, {phase}, {reduce}", summary, wanted]
+            if (restarts > 0) != (restart != "none"):
+                harness.fail of f"{restart}, {phase}, {reduce}: {restarts} restarts"
+            options_tried += 1
+harness.check of ["policies tried", options_tried, 32]
 
-# #85: deletion order. The old key packed both terms into one scalar,
-# `(0 - lbd) * 1000000 + activity`, so LBD is the major term only while
-# activity stays under 1e6 — and `clause_inc = 1 / 0.999^conflicts` crosses
-# 1e6 at about 13,805 conflicts. Past that the sort is effectively
-# activity-only. Below it the two keys agree, which is why no instance small
-# enough for a suite can tell them apart: the ordering itself is the unit
-# under test, driven directly at activities the packed key cannot survive.
-# ci 1 is a high-LBD clause with high activity; ci 2 is a glue-ish low-LBD
-# clause with none. Deletion takes from the front.
-sortkey_state is {
-    "clause_lbd":      [0, 5, 3],
-    "clause_activity": [0, 1e7, 0],
-    "clause_sort_key": "lbd_major"
-}
-sortkey_major is sort_reduce_candidates of [[1, 2], sortkey_state]
-assert_eq of ["lbd_major deletes the high-LBD clause first", sortkey_major[0], 1]
-assert_eq of ["lbd_major keeps the glue clause", sortkey_major[1], 2]
-sortkey_state.clause_sort_key is "packed"
-sortkey_packed is sort_reduce_candidates of [[1, 2], sortkey_state]
-assert_eq of ["packed key inverts once activity passes 1e6", sortkey_packed[0], 2]
+# Stop before the formula is refuted: no variable is fixed yet, so the clauses
+# deleted so far are the policy's choice.
+local large is pigeonhole_case of [8, 7]
+define learnts_after(conflicts, options) as:
+    local session is cdcl_begin of [large.nvars, large.clauses, options]
+    loop while session.stats.conflicts < conflicts:
+        cdcl_step of [session, 1]
+    return [session.stats.fixed, session.stats.learnts_deleted > 0, session.stats.active_learnts + session.stats.learnts_deleted]
+harness.check of ["glue deletes learnt clauses", learnts_after of [200, {"reduce_first": 20, "reduce_step": 5}], [0, true, 200]]
+harness.check of ["none does not", learnts_after of [200, {"reduce_first": 20, "reduce_step": 5, "reduce_policy": "none"}], [0, false, 200]]
 
-# Within one LBD level the tie-break is activity, lowest deleted first — the
-# two-pass sort must not lose that, which is what makes the stable second pass
-# load-bearing rather than incidental.
-tie_state is {
-    "clause_lbd":      [0, 4, 4, 4],
-    "clause_activity": [0, 9e9, 1e9, 5e9],
-    "clause_sort_key": "lbd_major"
-}
-tie_sorted is sort_reduce_candidates of [[1, 2, 3], tie_state]
-assert_eq of ["tie-break lowest activity first", tie_sorted[0], 2]
-assert_eq of ["tie-break middle activity second", tie_sorted[1], 3]
-assert_eq of ["tie-break highest activity last", tie_sorted[2], 1]
+# The search itself, pinned. The solver is deterministic, so a change here is a
+# change of behaviour: if it is meant, measure it and replace the numbers.
+define search_of(formula, options) as:
+    local r is checked of [formula, options]
+    return [r.status, r.conflicts, r.learnts, r.decisions, r.propagations, r.resolutions, r.learnt_literals, r.minimized_literals, r.restarts, r.learnts_deleted, r.peak_learnts, r.max_level]
+local odd is tseitin_torus_case of [3, 3, 1]
+local mixed is random_3sat_case of [120, 500, 4]
+local pins is [
+    [odd, {}, ["UNSAT", 339, 338, 452, 1567, 1243, 1756, 316, 0, 0, 330, 10]],
+    # activities double at every conflict here, so they must be scaled down
+    [random_3sat_case of [130, 560, 6], {"var_decay": 0.5}, ["SAT", 1337, 1337, 1602, 36975, 18723, 13202, 2449, 0, 0, 1337, 21]],
+    [mixed, {"restart_first": 5, "restart_margin": 1}, ["SAT", 594, 594, 1065, 16974, 8243, 4409, 941, 51, 0, 593, 20]],
+    # long enough for the default policy to delete clauses
+    [random_3sat_case of [120, 500, 2], {"restart_policy": "none", "phase_policy": "saved_negative"}, ["UNSAT", 2012, 2011, 2319, 54940, 27887, 16023, 4454, 0, 1684, 1995, 20]],
+    [mixed, {"restart_policy": "luby", "restart_first": 5, "phase_policy": "positive"}, ["SAT", 497, 497, 815, 13637, 6498, 3135, 1227, 39, 0, 495, 21]],
+    [mixed, {"restart_policy": "geometric", "restart_first": 5, "phase_policy": "negative", "reduce_first": 50, "reduce_step": 5}, ["SAT", 653, 653, 866, 18629, 9290, 4297, 1632, 10, 536, 310, 22]]
+]
+for row in pins:
+    harness.check of [f"{row[0].name} {row[1]}", search_of of [row[0], row[1]], row[2]]
 
-# Clause-activity rescaling is the same reparameterisation argument as #84 —
-# under the pair sort it preserves every comparison, so the run is identical
-# wherever the limit sits. (It is NOT order-preserving under the packed key:
-# scaling activity changes its weight against the fixed 1e6 term, which is one
-# reason the two fixes belong together.)
-clause_ref is solve_cnf_cdcl_with_options of [php4.nvars, php4.clauses, {"clause_rescale_limit": 0}]
-assert_eq of ["clause rescale baseline UNSAT", clause_ref.status, "UNSAT"]
-assert_eq of ["clause rescale baseline does not rescale", clause_ref.clause_rescales, 0]
-for clause_limit in [0.001, 1]:
-    clause_run is solve_cnf_cdcl_with_options of [php4.nvars, php4.clauses, {"clause_rescale_limit": clause_limit}]
-    assert_eq of [f"clause limit {clause_limit} same status", clause_run.status, clause_ref.status]
-    assert_eq of [f"clause limit {clause_limit} same conflicts", clause_run.conflicts, clause_ref.conflicts]
-    assert_eq of [f"clause limit {clause_limit} same resolutions", clause_run.resolutions, clause_ref.resolutions]
-    assert_eq of [f"clause limit {clause_limit} same deletions", clause_run.learnt_deleted, clause_ref.learnt_deleted]
-    assert_true of [f"clause limit {clause_limit} fired", clause_run.clause_rescales > 0]
+# A propagation is one literal taken from the queue, which is how MiniSat
+# counts them. A conflict drops the literals that are still waiting.
+harness.check of ["one propagation for each variable of a chain", (solve_cnf_cdcl of [50, (chain_case of [50, 0]).clauses]).propagations, 50]
+local fan is cdcl_begin of [5, [[-1, 2], [-1, 3], [-1, 4], [-1, 5], [-4, -5]], {"phase_policy": "positive"}]
+cdcl_step of [fan, 2]
+harness.check of ["and none for what a conflict drops", [fan.stats.decisions, fan.stats.conflicts, fan.stats.propagations], [1, 1, 2]]
 
-# Below the crossover the two keys agree exactly, so nothing banked under
-# ~13.8k conflicts moves.
-sortkey_packed_run is solve_cnf_cdcl_with_options of [php4.nvars, php4.clauses, {"clause_sort_key": "packed"}]
-assert_eq of ["keys agree below the crossover", sortkey_packed_run.conflicts, clause_ref.conflicts]
-assert_eq of ["keys agree on deletions below the crossover", sortkey_packed_run.learnt_deleted, clause_ref.learnt_deleted]
+harness.check of ["the luby sequence", [_cdcl_luby of i for i in range of 15], [1, 1, 2, 1, 1, 2, 4, 1, 1, 2, 1, 1, 2, 4, 8]]
 
-# The deletion ORDER only decides anything when a reduce run has more
-# candidates than it intends to delete. `reduce_order_bound` counts the runs
-# where that holds, so a key change that comes back byte-identical on some
-# instance can be explained rather than shrugged at — on Tseitin 4x4 under the
-# pre-#86 DB schedule only 40 of 451 reduce runs were order-bound, and on
-# pigeonhole 4-3 there are no candidates at all (every learnt clause is glue),
-# so the sort never runs. That is why an A/B on a small instance proves
-# nothing about the key and the ordering is unit-tested directly above.
-assert_eq of ["no candidates means no order-bound runs", clause_ref.reduce_candidates, 0]
-assert_eq of ["and nothing to delete", clause_ref.learnt_deleted, 0]
-order_bound_case is parse_dimacs_file of "tests/fixtures/pigeonhole_6_5.cnf"
-order_bound_run is solve_cnf_cdcl of [order_bound_case.nvars, order_bound_case.clauses]
-assert_true of ["candidates counted where reduction has choices",
-                order_bound_run.reduce_candidates > 0]
-assert_true of ["order-bound runs never exceed reduce runs",
-                order_bound_run.reduce_order_bound <= order_bound_run.reduce_runs]
-assert_true of ["deletions never exceed candidates",
-                order_bound_run.learnt_deleted <= order_bound_run.reduce_candidates]
-print of "  LBD-major deletion order: ok"
-# #86: learnt-DB sizing. `learnt_limit` was a literal 4 growing by +2 per
-# reduce run — a constant independent of the instance, so on a large formula
-# the solver deletes roughly half of everything it learns for the first
-# several thousand conflicts, and clause learning is close to disabled exactly
-# where it matters most. It is also what pinned `peak_learnts` at
-# ~4 + 2 * reduce_runs, which made the "space" axis of --proof-bench a
-# measurement of this policy rather than of the formula family.
-sizing_store is clause_store_from_clauses of php4.clauses
-sizing_defaults is cdcl_default_options of null
-sizing_auto is initial_learnt_limit of [sizing_store, sizing_defaults]
-# Compare against the same expression the sizing uses: `n * (1/3)` and `n / 3`
-# differ by an ulp, and this assertion is about the policy, not about float
-# associativity.
-assert_eq of ["auto limit sizes against the instance",
-              sizing_auto, (len of php4.clauses) * sizing_defaults.learnt_limit_factor]
-assert_true of ["auto limit is well above the old constant 4", sizing_auto > 4]
-# `of ([[1, 2]])` — parenthesised, so the literal list of one clause is passed
-# WHOLE (#355/#405); the bare form would spread it and hand the store a number.
-sizing_tiny_store is clause_store_from_clauses of ([[1, 2]])
-sizing_tiny is initial_learnt_limit of [sizing_tiny_store, sizing_defaults]
-assert_eq of ["auto limit floors at learnt_limit_min", sizing_tiny, 4]
-sizing_explicit is cdcl_default_options of null
-sizing_explicit.learnt_limit_initial is 17
-assert_eq of ["explicit initial limit wins", initial_learnt_limit of [sizing_store, sizing_explicit], 17]
+# ---- Stepping ----
 
-# The pre-#86 schedule stays selectable, and it must reproduce the old
-# behaviour EXACTLY — this is the arm every banked ladder rung ran under, so a
-# comparison across the change is only meaningful if this arm is faithful.
-# 619 conflicts / 73 reduce runs / 469 deletions is what Tseitin 3x3 measured
-# on main before #86 landed.
-legacy_opts is {"learnt_limit_initial": 4, "learnt_limit_growth": 1, "learnt_limit_increment": 2}
-legacy_33 is tseitin_torus_case of [3, 3, 1]
-legacy_run is solve_cnf_cdcl_with_options of [legacy_33.nvars, legacy_33.clauses, legacy_opts]
-assert_eq of ["legacy schedule UNSAT", legacy_run.status, "UNSAT"]
-assert_eq of ["legacy schedule conflicts", legacy_run.conflicts, 619]
-assert_eq of ["legacy schedule reduce runs", legacy_run.reduce_runs, 73]
-assert_eq of ["legacy schedule deletions", legacy_run.learnt_deleted, 469]
-assert_eq of ["legacy schedule final limit", legacy_run.learnt_limit, 4 + 2 * 73]
+local often is {"restart_first": 3, "reduce_first": 50, "reduce_step": 10, "proof": 1}
+for formula in [hard[0], hard[2], hard[3]]:
+    local whole is solve_cnf_cdcl of [formula.nvars, formula.clauses, often]
+    for budget in [1, 7, 1000]:
+        local session is cdcl_begin of [formula.nvars, formula.clauses, often]
+        local proof is ""
+        local steps is 0
+        loop while (cdcl_step of [session, budget]) == "RUNNING":
+            steps += 1
+            if steps % 5 == 0:
+                proof is proof + (cdcl_take_proof of session)
+        local pieces is cdcl_result of session
+        pieces.proof is proof + pieces.proof
+        harness.check_true of [f"{formula.name} in {steps} steps of {budget} gives the same search and proof", whole.proof != "" and pieces == whole]
 
-# ...and the default schedule must NOT reproduce it, or the fix did nothing.
-sized_run is solve_cnf_cdcl of [legacy_33.nvars, legacy_33.clauses]
-assert_eq of ["sized schedule still UNSAT", sized_run.status, "UNSAT"]
-assert_true of ["sized schedule reduces less often", sized_run.reduce_runs < legacy_run.reduce_runs]
-assert_true of ["sized schedule keeps more clauses", sized_run.peak_learnts > legacy_run.peak_learnts]
-assert_true of ["sized schedule starts above 4", sized_run.learnt_limit > 4]
-print of "  learnt-DB sizing: ok"
+local paused is cdcl_begin of [hard[0].nvars, hard[0].clauses]
+harness.check of ["a budget of 0 does nothing", [cdcl_step of [paused, 0], paused.stats.decisions], ["RUNNING", 0]]
+harness.check of ["an unfinished session has no model", (cdcl_result of paused).model, null]
+loop while (cdcl_step of [paused, 100]) == "RUNNING":
+    paused.stats.decisions is paused.stats.decisions
+harness.check of ["stepping a finished session changes nothing", [cdcl_step of [paused, 100], paused.stats.conflicts > 0], ["UNSAT", true]]
 
+# Two sessions at once.
+local one is cdcl_begin of [hard[0].nvars, hard[0].clauses, often]
+local two is cdcl_begin of [hard[3].nvars, hard[3].clauses, often]
+loop while one.status == "RUNNING" or two.status == "RUNNING":
+    cdcl_step of [one, 3]
+    cdcl_step of [two, 2]
+harness.check_true of ["sessions do not touch each other", (cdcl_result of one) == (checked of [hard[0], often]) and (cdcl_result of two) == (checked of [hard[3], often])]
 
-grid_case is grid_implication_case of [4, 4, 1]
-grid_text is case_to_dimacs_text of grid_case
-grid_concat_text is case_to_dimacs_text_concat of grid_case
-assert_eq of ["grid text builder equivalence", grid_text, grid_concat_text]
-grid_parsed is parse_dimacs_text of grid_text
-grid_scan_parsed is parse_dimacs_text_scan of grid_text
-grid_token_parsed is parse_dimacs_text_tokens of grid_text
-grid_ints_parsed is parse_dimacs_text_ints of grid_text
-assert_dimacs_same of ["grid scan parser", grid_parsed, grid_scan_parsed]
-assert_dimacs_same of ["grid token parser", grid_parsed, grid_token_parsed]
-assert_dimacs_same of ["grid ints parser", grid_parsed, grid_ints_parsed]
-assert_eq of ["grid DIMACS vars", grid_parsed.nvars, grid_case.nvars]
-assert_eq of ["grid DIMACS clauses", len of grid_parsed.clauses, len of grid_case.clauses]
-assert_eq of ["grid DIMACS diagnostics", grid_parsed.ok, 1]
-grid_cdcl is solve_cnf_cdcl of [grid_parsed.nvars, grid_parsed.clauses]
-assert_eq of ["grid parsed cdcl UNSAT", grid_cdcl.status, "UNSAT"]
-grid_path is mktemp of null
-assert_true of ["grid mktemp path", (len of grid_path) > 0]
-assert_true of ["grid write DIMACS file", write_text of [grid_path, grid_text]]
-grid_file_parsed is parse_dimacs_file of grid_path
-grid_file_scan_parsed is parse_dimacs_file_scan of grid_path
-grid_file_token_parsed is parse_dimacs_file_tokens of grid_path
-grid_file_ints_parsed is parse_dimacs_file_ints of grid_path
-assert_dimacs_same of ["grid file scan parser", grid_file_parsed, grid_file_scan_parsed]
-assert_dimacs_same of ["grid file token parser", grid_file_parsed, grid_file_token_parsed]
-assert_dimacs_same of ["grid file ints parser", grid_file_parsed, grid_file_ints_parsed]
-assert_eq of ["grid file DIMACS vars", grid_file_parsed.nvars, grid_case.nvars]
-assert_eq of ["grid file DIMACS clauses", len of grid_file_parsed.clauses, len of grid_case.clauses]
-assert_eq of ["grid file DIMACS diagnostics", grid_file_parsed.ok, 1]
-assert_true of ["grid rm DIMACS file", remove_file of grid_path]
+# ---- Proofs ----
+# tests/test_proofs.py has them checked by drat-trim.
 
-wide_case is wide_clause_case of [18, 6, 7]
-wide_text is case_to_dimacs_text of wide_case
-wide_parsed is parse_dimacs_text of wide_text
-wide_scan_parsed is parse_dimacs_text_scan of wide_text
-wide_token_parsed is parse_dimacs_text_tokens of wide_text
-wide_ints_parsed is parse_dimacs_text_ints of wide_text
-assert_dimacs_same of ["wide scan parser", wide_parsed, wide_scan_parsed]
-assert_dimacs_same of ["wide token parser", wide_parsed, wide_token_parsed]
-assert_dimacs_same of ["wide ints parser", wide_parsed, wide_ints_parsed]
-assert_eq of ["wide DIMACS vars", wide_parsed.nvars, wide_case.nvars]
-assert_eq of ["wide DIMACS clauses", len of wide_parsed.clauses, len of wide_case.clauses]
-assert_eq of ["wide DIMACS diagnostics", wide_parsed.ok, 1]
-wide_cdcl is solve_cnf_cdcl of [wide_parsed.nvars, wide_parsed.clauses]
-assert_eq of ["wide parsed cdcl SAT", wide_cdcl.status, "SAT"]
-print of "  generated DIMACS fixtures: ok"
+local kept_all is {"reduce_first": 50, "reduce_step": 10, "proof": true, "proof_deletions": false}
+local with_deletions is (solve_cnf_cdcl of [hard[0].nvars, hard[0].clauses, {"reduce_first": 50, "reduce_step": 10, "proof": true}]).proof
+local without is (solve_cnf_cdcl of [hard[0].nvars, hard[0].clauses, kept_all]).proof
+local lines is split of [with_deletions, "\n"]
+local others is [line for line in lines if not (starts_with of [line, "d "])]
+harness.check_true of ["proof_deletions only adds deletion lines", (len of others) < (len of lines) and (join of [others, "\n"]) == without]
 
-bad_count is parse_dimacs_text of "p cnf 1 2\n1 0\n"
-bad_count_scan is parse_dimacs_text_scan of "p cnf 1 2\n1 0\n"
-bad_count_token is parse_dimacs_text_tokens of "p cnf 1 2\n1 0\n"
-bad_count_ints is parse_dimacs_text_ints of "p cnf 1 2\n1 0\n"
-assert_dimacs_same of ["bad count scan parser", bad_count, bad_count_scan]
-assert_dimacs_same of ["bad count token parser", bad_count, bad_count_token]
-assert_dimacs_same of ["bad count ints parser", bad_count, bad_count_ints]
-assert_eq of ["bad count diagnostics", bad_count.ok, 0]
-assert_eq of ["bad count flag", bad_count.clause_count_ok, 0]
-assert_true of ["bad count message", contains of [bad_count.errors[0], "declared_clauses=2"]]
+# 21, 22 and 23 are true as soon as the search starts, in this order. Clauses
+# that imply such a literal can be deleted, so each gets a line of its own.
+local fixed is concat of [(pigeonhole_case of [5, 4]).clauses, [[21], [-21, 22], [-22, 23]]]
+local lines is split of [(solve_cnf_cdcl of [23, fixed, {"reduce_first": 1, "reduce_step": 1, "proof": true}]).proof, "\n"]
+harness.check of ["one line for each literal that is fixed for good", [line for line in lines if list_contains of [["21 0", "22 0", "23 0"], line]], ["21 0", "22 0", "23 0"]]
 
-bad_var is parse_dimacs_text of "p cnf 1 1\n2 0\n"
-bad_var_scan is parse_dimacs_text_scan of "p cnf 1 1\n2 0\n"
-bad_var_token is parse_dimacs_text_tokens of "p cnf 1 1\n2 0\n"
-bad_var_ints is parse_dimacs_text_ints of "p cnf 1 1\n2 0\n"
-assert_dimacs_same of ["bad var scan parser", bad_var, bad_var_scan]
-assert_dimacs_same of ["bad var token parser", bad_var, bad_var_token]
-assert_dimacs_same of ["bad var ints parser", bad_var, bad_var_ints]
-assert_eq of ["bad var diagnostics", bad_var.ok, 0]
-assert_eq of ["bad var flag", bad_var.var_count_ok, 0]
-assert_eq of ["bad var max", bad_var.max_var, 2]
-assert_true of ["bad var message", contains of [bad_var.errors[0], "declared_vars=1"]]
+# ---- Adding clauses, and assumptions ----
 
-bad_token is parse_dimacs_text of "p cnf 1 1\nx 0\n"
-bad_token_scan is parse_dimacs_text_scan of "p cnf 1 1\nx 0\n"
-bad_token_token is parse_dimacs_text_tokens of "p cnf 1 1\nx 0\n"
-assert_dimacs_same of ["bad token scan parser", bad_token, bad_token_scan]
-assert_dimacs_same of ["bad token token parser", bad_token, bad_token_token]
-assert_eq of ["bad token diagnostics", bad_token.ok, 0]
-assert_true of ["bad token message", contains of [bad_token.errors[0], "non-integer token"]]
+for phase in ["saved", "saved_negative", "positive", "negative"]:
+    local s is cdcl_begin of [4, [], {"phase_policy": phase}]
+    local answers is [cdcl_step of [s, 100]]
+    cdcl_add_clause of [s, [1, 2]]
+    cdcl_add_clause of [s, [-1, 3]]
+    append of [answers, cdcl_step of [s, 100]]
+    append of [answers, model_satisfies of [4, [[1, 2], [-1, 3]], (cdcl_result of s).model]]
+    cdcl_assume of [s, [4, -3, -2]]
+    append of [answers, cdcl_step of [s, 100]]
+    append of [answers, sort of (cdcl_result of s).core]
+    # assumptions hold for one solve, and [] solves without any
+    cdcl_add_clause of [s, [1, 2, 4]]
+    append of [answers, cdcl_step of [s, 100]]
+    cdcl_assume of [s, [-3, -2]]
+    append of [answers, cdcl_step of [s, 100]]
+    cdcl_assume of [s, []]
+    append of [answers, cdcl_step of [s, 100]]
+    harness.check of [f"a session that grows, {phase}", answers, ["SAT", "SAT", true, "UNSAT", [-3, -2], "SAT", "UNSAT", "SAT"]]
 
-missing_header is parse_dimacs_text of "1 0\n"
-missing_header_scan is parse_dimacs_text_scan of "1 0\n"
-missing_header_token is parse_dimacs_text_tokens of "1 0\n"
-assert_dimacs_same of ["missing header scan parser", missing_header, missing_header_scan]
-assert_dimacs_same of ["missing header token parser", missing_header, missing_header_token]
-assert_eq of ["missing header diagnostics", missing_header.ok, 0]
-assert_eq of ["missing header flag", missing_header.header_seen, 0]
-assert_true of ["missing header message", contains of [missing_header.errors[0], "missing problem header"]]
-diagnostic_cases is diagnostic_pressure_cases of 1
-assert_eq of ["diagnostic case count", len of diagnostic_cases, 3]
-assert_eq of ["diagnostic bad-token builder equivalence", diagnostic_bad_token_text of 1, diagnostic_bad_token_text_concat of 1]
-assert_eq of ["diagnostic count-bound builder equivalence", diagnostic_count_bound_text of 1, diagnostic_count_bound_text_concat of 1]
-assert_eq of ["diagnostic header builder equivalence", diagnostic_header_unterminated_text of 1, diagnostic_header_unterminated_text_concat of 1]
-diagnostic_bad is parse_dimacs_text of diagnostic_cases[0].text
-diagnostic_bad_scan is parse_dimacs_text_scan of diagnostic_cases[0].text
-diagnostic_bad_token is parse_dimacs_text_tokens of diagnostic_cases[0].text
-assert_dimacs_same of ["diagnostic bad token scan parser", diagnostic_bad, diagnostic_bad_scan]
-assert_dimacs_same of ["diagnostic bad token span parser", diagnostic_bad, diagnostic_bad_token]
-assert_eq of ["diagnostic bad token ok", diagnostic_bad.ok, 0]
-assert_true of ["diagnostic bad token errors", diagnostic_bad.error_count > 1]
-diagnostic_summary is diagnostic_error_summary of diagnostic_bad
-assert_eq of ["diagnostic summary errors", diagnostic_summary.errors, diagnostic_bad.error_count]
-assert_true of ["diagnostic summary chars", diagnostic_summary.error_chars > 0]
-assert_true of ["diagnostic summary checksum", diagnostic_summary.checksum > 0]
+local opposite is cdcl_begin of [2, [[1, 2]]]
+cdcl_assume of [opposite, [1, -1]]
+harness.check of ["assumptions that contradict each other", [cdcl_step of [opposite, 10], sort of (cdcl_result of opposite).core], ["UNSAT", [-1, 1]]]
+cdcl_add_clause of [opposite, [-2]]
+cdcl_add_clause of [opposite, [-1]]
+cdcl_assume of [opposite, []]
+harness.check of ["no model at all has an empty core", [cdcl_step of [opposite, 10], (cdcl_result of opposite).core], ["UNSAT", []]]
+cdcl_assume of [opposite, [2]]
+harness.check of ["and assumptions do not change that", cdcl_step of [opposite, 10], "UNSAT"]
 
-# CRLF (Windows) line endings must parse identically to LF. The split/trim
-# path is what the CLI uses via parse_dimacs_file, so a valid CRLF file must
-# not be rejected with spurious non-integer diagnostics.
-crlf_lf is parse_dimacs_text of "p cnf 2 2\n1 -2 0\n2 0\n"
-crlf_crlf is parse_dimacs_text of "p cnf 2 2\r\n1 -2 0\r\n2 0\r\n"
-assert_eq of ["crlf split parses clean", crlf_crlf.ok, 1]
-assert_eq of ["crlf split error count", crlf_crlf.error_count, 0]
-assert_dimacs_same of ["crlf matches lf (split)", crlf_lf, crlf_crlf]
-crlf_scan is parse_dimacs_text_scan of "p cnf 2 2\r\n1 -2 0\r\n2 0\r\n"
-assert_dimacs_same of ["crlf split matches scan", crlf_crlf, crlf_scan]
+# Two variables that no clause had before the first conflicts. One of them has
+# to be false, and a variable that nothing decides counts as true.
+local later is [[-121, -122], [121, 122]]
+local widened is cdcl_begin of [122, mixed.clauses]
+cdcl_step of [widened, 100000]
+for clause in later:
+    cdcl_add_clause of [widened, clause]
+harness.check of ["variables that come later", [widened.stats.conflicts > 0, cdcl_step of [widened, 100000], model_satisfies of [122, later, (cdcl_result of widened).model]], [true, "SAT", true]]
 
-# #83: the SATLIB uf/uuf archives end every instance with a `%` line and a
-# trailing `0`. Neither belongs to the formula. Reading the `0` as a clause
-# terminator closes an EMPTY clause, which makes any instance trivially
-# UNSAT — a wrong verdict that a DRAT checker will happily certify, because
-# the empty clause genuinely is RUP against the clause list it was handed.
-# So the assertion that matters is the VERDICT on a known-SAT instance, not
-# `ok == 1`: a fix that skips `%` but keeps the `0` passes a parse-only check
-# and still answers UNSAT for every SATLIB file.
-satlib_plain is "p cnf 3 3\n1 2 0\n-1 3 0\n-2 3 0\n"
-satlib_trailer is satlib_plain + "%\n0\n"
-satlib_p is parse_dimacs_text of satlib_trailer
-assert_eq of ["satlib trailer parses clean", satlib_p.ok, 1]
-assert_eq of ["satlib trailer error count", satlib_p.error_count, 0]
-assert_eq of ["satlib trailer clause count", len of satlib_p.clauses, 3]
-assert_dimacs_same of ["satlib trailer matches trailer-free",
-                       parse_dimacs_text of satlib_plain, satlib_p]
-# All four paths cut the same trailer — `parse_dimacs_text_ints` especially,
-# whose scan_ints never sees the `%` at all and would otherwise be left with
-# only the clause-count mismatch.
-assert_dimacs_same of ["satlib trailer scan parser",
-                       satlib_p, parse_dimacs_text_scan of satlib_trailer]
-assert_dimacs_same of ["satlib trailer token parser",
-                       satlib_p, parse_dimacs_text_tokens of satlib_trailer]
-assert_dimacs_same of ["satlib trailer ints parser",
-                       satlib_p, parse_dimacs_text_ints of satlib_trailer]
-satlib_solved is solve_cnf_cdcl of [satlib_p.nvars, satlib_p.clauses]
-assert_eq of ["satlib trailer instance still SAT", satlib_solved.status, "SAT"]
+# Ten assumptions that one clause rules out, in place of those given before.
+# All of them have to be in the core, and in the last clause of the proof.
+local ten is [v for v in range of [1, 11]]
+local many is cdcl_begin of [10, [[0 - v for v in ten]], {"proof": true}]
+cdcl_assume of [many, [-3]]
+cdcl_assume of [many, ten]
+harness.check of ["a core of ten assumptions", [cdcl_step of [many, 100], sort of (cdcl_result of many).core], ["UNSAT", ten]]
+harness.check of ["and the clause that proves it", cdcl_take_proof of many, "-10 -9 -8 -7 -6 -5 -4 -3 -2 -1 0\n"]
 
-# The trap the fix must not reopen: a bare `0` with no `%` above it is a
-# malformed file, not an empty clause to solve. It reports instead of
-# silently answering UNSAT.
-phantom is parse_dimacs_text of (satlib_plain + "0\n")
-assert_eq of ["phantom empty clause rejected", phantom.ok, 0]
-assert_true of ["phantom empty clause message",
-                contains of [phantom.errors[0], "empty clause"]]
-assert_dimacs_same of ["phantom scan parser", phantom,
-                       parse_dimacs_text_scan of (satlib_plain + "0\n")]
-assert_dimacs_same of ["phantom token parser", phantom,
-                       parse_dimacs_text_tokens of (satlib_plain + "0\n")]
-# The version no count check can catch: the header declares one clause more
-# than the file holds, so the phantom empty clause reconciles the count and
-# every parse diagnostic is happy. Only rejecting the bare `0` itself sees it.
-reconciled is parse_dimacs_text of "p cnf 3 4\n1 2 0\n-1 3 0\n-2 3 0\n0\n"
-assert_eq of ["count-reconciled phantom rejected", reconciled.ok, 0]
-assert_eq of ["count-reconciled phantom clause count ok",
-              reconciled.clause_count_ok, 1]
-assert_true of ["count-reconciled phantom message",
-                contains of [reconciled.errors[0], "empty clause"]]
-print of "  DIMACS parser diagnostics: ok"
+# A clause learnt from 100 assumptions, each at a level of its own, names all.
+local hundred is range of [1, 101]
+local far is cdcl_begin of [101, [concat of [hundred, [101]], concat of [hundred, [-101]]], {"proof": true}]
+cdcl_assume of [far, [0 - v for v in hundred]]
+harness.check of ["a learnt clause of 100 literals", [cdcl_step of [far, 1000], far.stats.conflicts, far.stats.learnt_literals], ["UNSAT", 1, 100]]
+harness.check of ["and in the proof", sort of [num of word for word in split of (split of [cdcl_take_proof of far, "\n"])[0]], range of 101]
 
-manifest_entry is parse_corpus_manifest_line of ["toy|tests/fixtures/simple_sat.cnf|SAT|3|3|fixture", 1]
-assert_eq of ["manifest entry name", manifest_entry.name, "toy"]
-assert_eq of ["manifest entry expected", manifest_entry.expected, "SAT"]
-assert_eq of ["manifest entry vars", manifest_entry.nvars, 3]
-assert_eq of ["manifest entry clauses", manifest_entry.nclauses, 3]
-assert_eq of ["manifest entry family", manifest_entry.family, "fixture"]
-manifest_comment is parse_corpus_manifest_line of ["# comment", 2]
-assert_true of ["manifest comment skipped", manifest_comment == null]
-print of "  corpus manifest parser: ok"
+local again is cdcl_begin of [2, [[1, 2]]]
+cdcl_assume of [again, [1 for i in range of 50]]
+harness.check of ["the same assumption fifty times", [cdcl_step of [again, 100], again.stats.max_level], ["SAT", 2]]
 
-corpus_cases is external_corpus_cases of null
-assert_true of ["external corpus nonempty", (len of corpus_cases) > 0]
-assert_true of ["external corpus expanded", (len of corpus_cases) >= 11]
-for corpus in corpus_cases:
-    assert_true of [f"corpus file exists {corpus.name}", (file_exists of corpus.path)]
-    assert_true of [f"corpus family {corpus.name}", (len of corpus.family) > 0]
-    corpus_parsed is parse_dimacs_file of corpus.path
-    corpus_scan_parsed is parse_dimacs_file_scan of corpus.path
-    corpus_token_parsed is parse_dimacs_file_tokens of corpus.path
-    corpus_ints_parsed is parse_dimacs_file_ints of corpus.path
-    assert_dimacs_same of [f"corpus scan parser {corpus.name}", corpus_parsed, corpus_scan_parsed]
-    assert_dimacs_same of [f"corpus token parser {corpus.name}", corpus_parsed, corpus_token_parsed]
-    assert_dimacs_same of [f"corpus ints parser {corpus.name}", corpus_parsed, corpus_ints_parsed]
-    assert_eq of [f"corpus vars {corpus.name}", corpus_parsed.nvars, corpus.nvars]
-    assert_eq of [f"corpus clauses {corpus.name}", len of corpus_parsed.clauses, corpus.nclauses]
-    assert_eq of [f"corpus declared vars {corpus.name}", corpus_parsed.declared_vars, corpus.nvars]
-    assert_eq of [f"corpus declared clauses {corpus.name}", corpus_parsed.declared_clauses, corpus.nclauses]
-    assert_eq of [f"corpus diagnostics {corpus.name}", corpus_parsed.ok, 1]
-    corpus_cdcl is solve_cnf_cdcl of [corpus_parsed.nvars, corpus_parsed.clauses]
-    assert_eq of [f"corpus status {corpus.name}", corpus_cdcl.status, corpus.expected]
-    if corpus_cdcl.status == "SAT":
-        assert_true of [f"corpus model {corpus.name}", model_satisfies of [corpus_parsed.nvars, corpus_parsed.clauses, corpus_cdcl.model]]
-print of "  external DIMACS corpus: ok"
+# A mistake in a call must leave the session as it was.
+local kept is cdcl_begin of [4, [[-1], [-2]]]
+cdcl_step of [kept, 100]
+harness.check of ["a clause with a bad literal", error_of of (() => cdcl_add_clause of [kept, [3, 4, 99]]), "value: the clause has literal 99, outside 1..4"]
+harness.check of ["a clause with a fraction", error_of of (() => cdcl_add_clause of [kept, [3, 1.5]]), "value: the clause has literal 1.5, outside 1..4"]
+harness.check of ["a clause that is no list", error_of of (() => cdcl_add_clause of [kept, 3]), "value: the clause must be a list of literals; got 3"]
+harness.check of ["a bad assumption", error_of of (() => cdcl_assume of [kept, [3, 0]]), "value: the assumption list has literal 0, outside 1..4"]
+harness.check of ["an assumption with a fraction", error_of of (() => cdcl_assume of [kept, [-2.5]]), "value: the assumption list has literal -2.5, outside 1..4"]
+harness.check of ["an assumption that is text", error_of of (() => cdcl_assume of [kept, ["3"]]), "value: the assumption list has \"3\", which is not a literal"]
+for x in [5, -5, -9223372036854775807 - 1]:
+    harness.check of [f"assumption {x}", error_of of (() => cdcl_assume of [kept, [x]]), f"value: the assumption list has literal {x}, outside 1..4"]
+    harness.check of [f"a clause with literal {x}", error_of of (() => cdcl_add_clause of [kept, [1, x]]), f"value: the clause has literal {x}, outside 1..4"]
+harness.check of ["none of them reopens the session", kept.status, "SAT"]
+cdcl_add_clause of [kept, [3, 4, 1]]
+cdcl_add_clause of [kept, [-3]]
+for budget in ["all", -1, NAN]:
+    harness.check of [f"a budget of {budget}", error_of of (() => cdcl_step of [kept, budget]), f"value: the budget must be a number from 0 up; got {_cdcl_named of budget}"]
+harness.check of ["nor changes the next answer", [cdcl_step of [kept, 100], (cdcl_result of kept).model], ["SAT", [0, -1, -1, -1, 1]]]
 
-chain_sat is chain_case of [12, 0]
-chain_sat_result is solve_cnf of [chain_sat.nvars, chain_sat.clauses]
-assert_eq of ["chain SAT", chain_sat_result.status, "SAT"]
-assert_true of ["chain SAT propagates", chain_sat_result.propagations >= 12]
-chain_sat_watched is solve_cnf_watched of [chain_sat.nvars, chain_sat.clauses]
-assert_eq of ["chain watched SAT", chain_sat_watched.status, "SAT"]
-assert_true of ["chain watched propagates", chain_sat_watched.propagations >= 12]
-chain_sat_persistent is solve_cnf_persistent of [chain_sat.nvars, chain_sat.clauses]
-assert_eq of ["chain persistent SAT", chain_sat_persistent.status, "SAT"]
-assert_true of ["chain persistent propagates", chain_sat_persistent.propagations >= 12]
-chain_sat_cdcl is solve_cnf_cdcl of [chain_sat.nvars, chain_sat.clauses]
-assert_eq of ["chain cdcl SAT", chain_sat_cdcl.status, "SAT"]
-assert_true of ["chain cdcl propagates", chain_sat_cdcl.propagations >= 12]
-print of "  generated chain SAT: ok"
+# A step that raises halfway must not be followed by an answer.
+local broken is cdcl_begin of [hard[0].nvars, hard[0].clauses]
+broken.trail is null
+harness.check_true of ["a step on a damaged session raises", (error_of of (() => cdcl_step of [broken, 10])) != "no error"]
+local refusal is "state: an earlier call on this session was interrupted; begin a new session"
+harness.check of ["and so does every step after it", error_of of (() => cdcl_step of [broken, 10]), refusal]
+harness.check of ["adding a clause does not revive it", error_of of (() => cdcl_add_clause of [broken, [1]]), refusal]
+harness.check of ["nor do assumptions", error_of of (() => cdcl_assume of [broken, [1]]), refusal]
+harness.check of ["and its proof may be cut short", error_of of (() => cdcl_take_proof of broken), refusal]
+local remains is cdcl_result of broken
+harness.check of ["its result says so", [remains.status, remains.model], ["BROKEN", null]]
+local halfway is cdcl_begin of [hard[0].nvars, hard[0].clauses]
+halfway.mark is null
+harness.check_true of ["a clause that is added halfway raises", (error_of of (() => cdcl_add_clause of [halfway, [1, 2]])) != "no error"]
+harness.check of ["and so does every step after that", error_of of (() => cdcl_step of [halfway, 10]), refusal]
 
-chain_unsat is chain_case of [12, 1]
-chain_unsat_result is solve_cnf of [chain_unsat.nvars, chain_unsat.clauses]
-assert_eq of ["chain UNSAT", chain_unsat_result.status, "UNSAT"]
-assert_true of ["chain UNSAT conflict", chain_unsat_result.conflicts > 0]
-chain_unsat_watched is solve_cnf_watched of [chain_unsat.nvars, chain_unsat.clauses]
-assert_eq of ["chain watched UNSAT", chain_unsat_watched.status, "UNSAT"]
-assert_true of ["chain watched UNSAT conflict", chain_unsat_watched.conflicts > 0]
-chain_unsat_persistent is solve_cnf_persistent of [chain_unsat.nvars, chain_unsat.clauses]
-assert_eq of ["chain persistent UNSAT", chain_unsat_persistent.status, "UNSAT"]
-assert_true of ["chain persistent UNSAT conflict", chain_unsat_persistent.conflicts > 0]
-chain_unsat_cdcl is solve_cnf_cdcl of [chain_unsat.nvars, chain_unsat.clauses]
-assert_eq of ["chain cdcl UNSAT", chain_unsat_cdcl.status, "UNSAT"]
-assert_true of ["chain cdcl UNSAT conflict", chain_unsat_cdcl.conflicts > 0]
-print of "  generated chain UNSAT: ok"
+# ---- Limits ----
 
-# random 3-SAT
-rand_sat is gen_random_3sat of [30, 128, 42]
-rand_sat_result is solve_cnf_cdcl of [rand_sat.nvars, rand_sat.clauses]
-assert_eq of ["random 3sat-30 SAT", rand_sat_result.status, "SAT"]
-assert of [model_satisfies of [rand_sat.nvars, rand_sat.clauses, rand_sat_result.model], "random 3sat-30 model"]
-rand_unsat is gen_random_3sat of [30, 128, 100]
-rand_unsat_result is solve_cnf_cdcl of [rand_unsat.nvars, rand_unsat.clauses]
-assert_true of ["random 3sat-30 seed100 result", rand_unsat_result.status == "SAT" or rand_unsat_result.status == "UNSAT"]
-if rand_unsat_result.status == "SAT":
-    assert of [model_satisfies of [rand_unsat.nvars, rand_unsat.clauses, rand_unsat_result.model], "random 3sat-30 seed100 model"]
-assert_true of ["random 3sat minimize ran", rand_sat_result.minimize_checks > 0]
-print of "  random 3-SAT: ok"
+local most is _CDCL_MAX_CELLS
+define solved_within(cells, formula, options) as:
+    _CDCL_MAX_CELLS is cells
+    local result is solve_cnf_cdcl of [formula.nvars, formula.clauses, options]
+    _CDCL_MAX_CELLS is most
+    return result
+define status_within(cells, formula, options) as:
+    local result is solved_within of [cells, formula, options]
+    return [result.status, result.why_unknown]
 
-# Budgeted CDCL sessions (cdcl_begin/cdcl_step): a bounded slice per call,
-# resumable, with the run-to-completion wrapper re-derived on top. The
-# session must reach the same status and the same deterministic counters
-# as the one-shot solve, and a finished session must be idempotent.
-budget_case is pigeonhole_case of [5, 4]
-budget_oneshot is solve_cnf_cdcl of [budget_case.nvars, budget_case.clauses]
-assert_eq of ["budgeted oneshot UNSAT", budget_oneshot.status, "UNSAT"]
-budget_session is cdcl_begin of [budget_case.nvars, budget_case.clauses, null]
-budget_steps is 0
-budget_running_seen is 0
-loop while budget_session.status == "RUNNING":
-    budget_status is cdcl_step of [budget_session, 1]
-    budget_steps += 1
-    if budget_status == "RUNNING":
-        budget_running_seen is 1
-assert_eq of ["budgeted session UNSAT", budget_session.status, "UNSAT"]
-assert_true of ["budgeted session multiple steps", budget_steps > 1]
-assert_true of ["budgeted session saw RUNNING", budget_running_seen == 1]
-assert_eq of ["budgeted conflicts match oneshot", budget_session.stats.conflicts, budget_oneshot.conflicts]
-assert_eq of ["budgeted decisions match oneshot", budget_session.stats.decisions, budget_oneshot.decisions]
-assert_eq of ["budgeted learnts match oneshot", budget_session.stats.learnts, budget_oneshot.learnts]
-budget_conflicts_final is budget_session.stats.conflicts
-assert_eq of ["finished session idempotent status", cdcl_step of [budget_session, 8], "UNSAT"]
-assert_eq of ["finished session idempotent stats", budget_session.stats.conflicts, budget_conflicts_final]
-budget_sat_case is parse_dimacs_file of "tests/fixtures/simple_sat.cnf"
-budget_sat_session is cdcl_begin of [budget_sat_case.nvars, budget_sat_case.clauses, null]
-loop while budget_sat_session.status == "RUNNING":
-    cdcl_step of [budget_sat_session, 2]
-assert_eq of ["budgeted SAT session", budget_sat_session.status, "SAT"]
-assert_true of ["budgeted SAT model satisfies", model_satisfies of [budget_sat_case.nvars, budget_sat_case.clauses, budget_sat_session.model]]
-print of "  budgeted CDCL sessions: ok"
+# 1400 clauses of three literals take 5607 cells, so no deletion can free an
+# eighth of 6000.
+harness.check of ["a formula that nearly fills the storage", status_within of [6000, random_3sat_case of [300, 1400, 1], {}], ["UNKNOWN", "clause storage is full"]]
+_CDCL_MAX_CELLS is 5000
+harness.check of ["a formula that does not fit raises", error_of of (() => cdcl_begin of [1, buffer of 6000]), "value: no room for 6000 more literals and clause ends in the 5000 cells of clause storage"]
+harness.check of ["and so do too many variables", error_of of (() => cdcl_begin of [2500, []]), "value: 2500 variables; at most 2499 are supported"]
+harness.check of ["but not one less", (cdcl_begin of [2499, []]).status, "RUNNING"]
+_CDCL_MAX_CELLS is most
 
-# --- Tseitin torus generator ---------------------------------------------
-# Structure is asserted here (cheap); the expensive part -- that the odd-charge
-# case is genuinely UNSAT and its refutation verifies -- is covered by
-# tests/run_proof_check.sh against drat-trim, which keeps this suite fast.
-tseitin_odd is tseitin_torus_case of [3, 4, 1]
-assert_eq of ["tseitin odd expected UNSAT", tseitin_odd.expected, "UNSAT"]
-assert_eq of ["tseitin var count is one per torus edge", tseitin_odd.nvars, 24]
-assert_eq of ["tseitin clause count is 2^(deg-1) per vertex", len of tseitin_odd.clauses, 96]
-for tseitin_clause in tseitin_odd.clauses:
-    assert_eq of ["tseitin clause width is the vertex degree", len of tseitin_clause, 4]
+# This refutation learns 869 clauses with 9584 literals, so it only fits if the
+# cells of deleted clauses are used again.
+local smaller is pigeonhole_case of [7, 6]
+harness.check of ["deleted clauses make room", status_within of [6000, smaller, {"reduce_first": 50, "reduce_step": 5}], ["UNSAT", ""]]
+harness.check of ["full storage deletes clauses ahead of time", status_within of [6000, smaller, {"reduce_first": 1000000}], ["UNSAT", ""]]
+harness.check of ["and goes on until there is room", status_within of [5400, large, {}], ["UNSAT", ""]]
+local keeps is solved_within of [6000, smaller, {"reduce_policy": "none"}]
+harness.check of ["but not if learnt clauses are to be kept", [keeps.why_unknown, keeps.learnts_deleted, keeps.reductions], ["clause storage is full", 0, 1]]
 
-# Same graph, same clause count, charge parity flipped: this one is satisfiable.
-# The pair is the control that isolates parity as the source of hardness.
-tseitin_even is tseitin_torus_case of [3, 4, 0]
-assert_eq of ["tseitin even expected SAT", tseitin_even.expected, "SAT"]
-assert_eq of ["tseitin even same var count", tseitin_even.nvars, tseitin_odd.nvars]
-assert_eq of ["tseitin even same clause count", len of tseitin_even.clauses, len of tseitin_odd.clauses]
-tseitin_even_result is solve_cnf_cdcl of [tseitin_even.nvars, tseitin_even.clauses]
-assert_eq of ["tseitin even solves SAT", tseitin_even_result.status, "SAT"]
-assert_true of ["tseitin even model satisfies", model_satisfies of [tseitin_even.nvars, tseitin_even.clauses, tseitin_even_result.model]]
+local tight is cdcl_begin of [300, (random_3sat_case of [300, 1400, 1]).clauses]
+_CDCL_MAX_CELLS is 6000
+harness.check of ["a session whose storage is full", cdcl_step of [tight, 1000000], "UNKNOWN"]
+_CDCL_MAX_CELLS is most
+cdcl_assume of [tight, []]
+harness.check of ["goes on when there is more", [cdcl_step of [tight, 10], (cdcl_result of tight).why_unknown], ["RUNNING", ""]]
 
-# Degenerate sides are clamped to 3 so a vertex's four incident edges stay distinct.
-tseitin_clamped is tseitin_torus_case of [1, 2, 1]
-assert_eq of ["tseitin clamps rows/cols to 3", tseitin_clamped.nvars, 18]
-print of "  tseitin torus generator: ok"
+# Eight formulas of two long clauses, each refuted by a clause of 300 literals.
+# There is room for two of these, and none is used again.
+local groups is []
+local first_ones is [310 * i for i in range of 8]
+for start in first_ones:
+    for last in [301, -301]:
+        append of [groups, concat of [[start + v for v in range of [1, 301]], [last + start * (last / 301)]]]
+_CDCL_MAX_CELLS is 5700
+local one_by_one is cdcl_begin of [2480, groups]
+local replies is []
+for start in first_ones:
+    cdcl_assume of [one_by_one, [0 - (start + v) for v in range of [1, 301]]]
+    append of [replies, cdcl_step of [one_by_one, 100000]]
+harness.check of ["the last learnt clauses can go too", replies, ["UNSAT" for start in first_ones]]
 
-# --- Proof-shape counters -------------------------------------------------
-# Asserted on a cheap pigeonhole case, not the Tseitin one -- these solve the
-# instance and this suite is the fast gate.
-# peak_learnts is the high-water mark, not the end-of-solve count, so it must
-# be at least the surviving active_learnts. max_level must be positive on any
-# instance that took a decision.
-proof_php is pigeonhole_case of [6, 5]
-proof_shape is solve_cnf_cdcl of [proof_php.nvars, proof_php.clauses]
-assert_eq of ["proof-shape case is UNSAT", proof_shape.status, "UNSAT"]
-assert_true of ["peak_learnts >= surviving active_learnts", proof_shape.peak_learnts >= proof_shape.active_learnts]
-assert_true of ["peak_learnts <= total learnts", proof_shape.peak_learnts <= proof_shape.learnts]
-assert_true of ["max_level positive when decisions were made", proof_shape.max_level > 0]
-assert_true of ["max_level bounded by variable count", proof_shape.max_level <= proof_php.nvars]
-print of "  proof-shape counters: ok"
+# Two clauses of 3001 literals take 6011 cells. More than an eighth of 8000 is
+# free after every deletion, but the one clause to learn has 3000 literals.
+local many is range of [1, 3001]
+_CDCL_MAX_CELLS is 8000
+local again_and_again is cdcl_begin of [3001, [concat of [many, [3001]], concat of [many, [-3001]]]]
+cdcl_assume of [again_and_again, [0 - v for v in many]]
+harness.check of ["a learnt clause that will never fit", [cdcl_step of [again_and_again, 10000], again_and_again.stats.conflicts], ["UNKNOWN", 1]]
 
-# --- DRAT recording -------------------------------------------------------
-# Off by default (null options) and on when asked. Line count must be one per
-# learnt clause plus the final empty clause (text_builder_append_line leaves a
-# trailing newline, so the split yields one extra empty element).
-assert_eq of ["proof recording off by default", proof_shape.proof, null]
-proof_on is solve_cnf_cdcl_with_options of [proof_php.nvars, proof_php.clauses, {"proof": 1}]
-assert_eq of ["proof run still UNSAT", proof_on.status, "UNSAT"]
-assert_true of ["proof text recorded", (len of proof_on.proof) > 0]
-assert_eq of ["proof line per learnt plus empty clause", len of (split of [proof_on.proof, "\n"]), proof_on.learnts + 2]
-assert_eq of ["recording does not change the search", proof_on.resolutions, proof_shape.resolutions]
-print of "  DRAT recording: ok"
+# Binary clauses have no cells of their own, but take two nodes each. These
+# take 5262 of 6000, so no deletion can free an eighth.
+_CDCL_MAX_CELLS is 6000
+local twos is cdcl_begin of [102, (random_3sat_case of [100, 430, 3]).clauses]
+for i in range of 2200:
+    cdcl_add_clause of [twos, [101, 102]]
+harness.check of ["full of binary clauses", [cdcl_step of [twos, 100000], twos.why_unknown, twos.top < 5250], ["UNKNOWN", "clause storage is full", true]]
+_CDCL_MAX_CELLS is most
 
-print of "\n=== All EigenMiniSat solver tests passed ==="
+# Learnt clauses also give way to a clause that is added. Two units that
+# nothing has propagated yet are waiting at that moment, on variables that the
+# search has not fixed: a unit that contradicts one would refute the clauses.
+define free_at_level_0(s) as:
+    local fixed is buffer of (s.nvars + 1)
+    local stop is s.tail
+    if s.lvl > 0.0:
+        stop is s.tlim[0]
+    local i is 0
+    loop while i < stop:
+        fixed[floor of (s.trail[i] / 2)] is 1
+        i += 1
+    return [v for v in range of [1, s.nvars + 1] if fixed[v] == 0]
+local wide is cdcl_begin of [142, smaller.clauses, {"reduce_first": 1000000}]
+loop while wide.top < 4000:
+    cdcl_step of [wide, 1]
+local free is free_at_level_0 of wide
+cdcl_add_clause of [wide, [free[0]]]
+cdcl_add_clause of [wide, [0 - free[1]]]
+harness.check of ["two units wait", [wide.status, wide.tail - wide.qhead], ["RUNNING", 2]]
+_CDCL_MAX_CELLS is 4050
+cdcl_add_clause of [wide, [v for v in range of [43, 143]]]
+_CDCL_MAX_CELLS is most
+harness.check of ["an added clause makes room too", [wide.stats.reductions > 0, wide.top < 3600], [true, true]]
+harness.check of ["and the search goes on", cdcl_step of [wide, 1000000], "UNSAT"]
+
+_CDCL_MAX_CELLS is 6000
+local full is cdcl_begin of [300, (random_3sat_case of [300, 1400, 1]).clauses]
+local every is [v for v in range of [1, 301]]
+cdcl_add_clause of [full, every]
+local no_room is "value: no room for 301 more literals and clause ends in the 6000 cells of clause storage"
+harness.check of ["an added clause that does not fit raises", error_of of (() => cdcl_add_clause of [full, every]), no_room]
+# one look at the clauses shows that none can go
+harness.check of ["and does not search for room again and again", full.stats.reductions, 1]
+cdcl_assume of [full, [1, -1]]
+harness.check of ["the session can go on without it", [cdcl_step of [full, 100], full.core], ["UNSAT", [-1, 1]]]
+harness.check of ["it does not fit into a finished session either", error_of of (() => cdcl_add_clause of [full, every]), no_room]
+harness.check of ["whose answer and assumptions are then gone", [full.status, full.core, full.assumed], ["RUNNING", [], []]]
+_CDCL_MAX_CELLS is most
+
+# A refutation stops propagating at its conflict. A clause added after it then
+# changes nothing, so it is not stored, and no room is made for it: deleting
+# learnt clauses would judge them by a level 0 that is only half propagated.
+local refuted is cdcl_begin of [smaller.nvars + 8000, smaller.clauses]
+cdcl_step of [refuted, 1000000]
+local before is [refuted.status, refuted.top, refuted.stats.reductions]
+# more literals than there is room for, of variables that nothing has fixed
+local fresh is [smaller.nvars + v for v in range of [1, (floor of (refuted.arena_cells - refuted.top)) + 3]]
+_CDCL_MAX_CELLS is refuted.arena_cells
+harness.check of ["a refuted session takes a clause without room for it", error_of of (() => cdcl_add_clause of [refuted, fresh]), "no error"]
+_CDCL_MAX_CELLS is most
+harness.check of ["and keeps nothing of it", [refuted.status, refuted.top, refuted.stats.reductions], before]
+cdcl_add_clause of [refuted, fresh[0:3]]
+harness.check of ["nor of one with room for it", [refuted.status, refuted.top], before[0:2]]
+harness.check of ["its answer stays", cdcl_step of [refuted, 10], "UNSAT"]
+
+local ranks is {}
+for glue in [3, 63, 64, 5000000]:
+    for size in [1, 9999999]:
+        for node in [2, 4, 9999994, 9999996]:
+            ranks[f"{_cdcl_rank of [glue, size, node]}"] is [glue, size, node]
+harness.check of ["only clauses of a glue above 62 share a rank", len of (keys of ranks), 16]
+
+# ---- Results ----
+
+local mine is cdcl_begin of [2, [[-1, -2]]]
+cdcl_assume of [mine, [1, 2]]
+cdcl_step of [mine, 10]
+append of [(cdcl_result of mine).core, 99]
+harness.check of ["a change of a result does not change the session", (cdcl_result of mine).core, [2, 1]]
+
+harness.finish of null

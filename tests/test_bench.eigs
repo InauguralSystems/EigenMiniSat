@@ -1,0 +1,93 @@
+# The checks inside the benchmarks (lib/bench.eigs). Each benchmark runs here
+# with a solver or a reader that is wrong in one way, and must stop with an
+# error that says so.
+
+import harness
+load_file of "../lib/dimacs.eigs"
+load_file of "../lib/solver.eigs"
+load_file of "../lib/dpll.eigs"
+load_file of "../lib/bench.eigs"
+
+harness.start of "BENCH"
+
+local right_cdcl is solve_cnf_cdcl
+local right_parse is parse_dimacs_text
+local right_sum is _sum_flat
+local right_family is _family
+local right_scan is solve_cnf
+local right_watched is solve_cnf_watched
+local right_persistent is solve_cnf_persistent
+local fault is ""
+
+# Known answers would catch a policy that disagrees before the others do.
+define _family(name, nvars, clauses, expected) as:
+    if fault == "luby answers UNSAT":
+        expected is null
+    return right_family of [name, nvars, clauses, expected]
+
+define solve_cnf_cdcl(nvars, clauses, options is null) as:
+    local result is right_cdcl of [nvars, clauses, options]
+    if fault == "every answer UNSAT":
+        result.status is "UNSAT"
+    elif fault == "models negated" and result.status == "SAT":
+        result.model is [0 - x for x in result.model]
+    elif fault == "luby answers UNSAT" and options != null and options.restart_policy == "luby":
+        result.status is "UNSAT"
+    return result
+
+# the three DPLL solvers of --bench
+define _faulty(name, result) as:
+    if fault == f"{name} answers UNSAT":
+        result.status is "UNSAT"
+    return result
+
+define solve_cnf(nvars, clauses) as:
+    return _faulty of ["scan", right_scan of [nvars, clauses]]
+
+define solve_cnf_watched(nvars, clauses) as:
+    return _faulty of ["watched", right_watched of [nvars, clauses]]
+
+define solve_cnf_persistent(nvars, clauses) as:
+    return _faulty of ["persistent", right_persistent of [nvars, clauses]]
+
+define parse_dimacs_text(text) as:
+    local cnf is right_parse of text
+    if fault == "damage accepted":
+        cnf.ok is true
+        cnf.errors is []
+    elif fault == "good text refused":
+        cnf.ok is false
+        cnf.errors is ["line 1: a planted error"]
+    elif fault == "a clause lost":
+        cnf.nclauses is cnf.nclauses - 1
+    return cnf
+
+define _sum_flat(cells) as:
+    if fault == "a sum off by one" or (fault == "a buffer sum off by one" and (type of cells) == "buffer"):
+        return 1 + (right_sum of cells)
+    return right_sum of cells
+
+define stopped(what, run) as:
+    fault is what
+    local said is "no error"
+    try:
+        run of 1
+    catch e:
+        said is f"{e.kind}: {e.message}"
+    fault is ""
+    return said
+
+for run in [run_benchmarks, run_random_benchmarks, run_policy_benchmarks, run_parse_benchmarks, run_storage_benchmarks]:
+    harness.check of ["a benchmark without a fault", stopped of ["", run], "no error"]
+harness.check of ["a wrong answer", stopped of ["every answer UNSAT", run_random_benchmarks], "bench: random-3sat-50-100: UNSAT, but it is SAT"]
+harness.check of ["a wrong model", stopped of ["models negated", run_benchmarks], "bench: chain-sat-20: the model is wrong"]
+for name in ["scan", "watched", "persistent"]:
+    harness.check of [f"a wrong answer of {name}", stopped of [f"{name} answers UNSAT", run_benchmarks], "bench: chain-sat-20: UNSAT, but it is SAT"]
+harness.check of ["a policy that disagrees", stopped of ["luby answers UNSAT", run_policy_benchmarks], "bench: tseitin-torus-3x3-even: UNSAT, but it is SAT"]
+harness.check of ["a reader that accepts damage", stopped of ["damage accepted", run_parse_benchmarks], "bench: grid-sat-30x30 damaged: ok=true"]
+harness.check of ["a reader that refuses a good text, and why", stopped of ["good text refused", run_parse_benchmarks], "bench: grid-sat-30x30 plain: ok=false: line 1: a planted error"]
+harness.check of ["a reader that loses a clause", stopped of ["a clause lost", run_parse_benchmarks], "bench: grid-sat-30x30 plain: read the wrong formula"]
+harness.check of ["a storage that loses a literal", stopped of ["a sum off by one", run_storage_benchmarks], "bench: grid-sat-30x30: the sums differ"]
+harness.check of ["a buffer that loses one", stopped of ["a buffer sum off by one", run_storage_benchmarks], "bench: grid-sat-30x30: the sums differ"]
+
+harness.finish of null

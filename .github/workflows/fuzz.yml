@@ -1,0 +1,133 @@
+name: Fuzz, native build, speed
+
+# What ci.yml leaves out: more random formulas, the solver compiled to a native
+# program, and the instructions it takes. Runs every week with new seeds, and
+# with fixed seeds on pull requests that change something it checks.
+on:
+  schedule:
+    - cron: '41 6 * * 1'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/ci.yml
+      - .github/workflows/fuzz.yml
+      - benchmarks/drat_verdict.py
+      - benchmarks/dump_cnf.eigs
+      - lib/**
+      - minisat.eigs
+      - tests/check_*
+      - tests/corpus/**
+      - tests/fixtures/**
+      - tests/fuzz_*
+      - tests/support.py
+      - tests/test_corpus.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build EigenScript at the version in ci.yml
+        run: |
+          version=$(grep -oP 'git clone --branch \K\S+(?= --depth 1 https://github.com/InauguralSystems/EigenScript.git)' .github/workflows/ci.yml)
+          git clone --branch "$version" --depth 1 https://github.com/InauguralSystems/EigenScript.git /tmp/eigenscript
+          make -C /tmp/eigenscript -j"$(nproc)" build
+          echo "/tmp/eigenscript/src" >> $GITHUB_PATH
+
+      - name: Build drat-trim (pinned commit)
+        run: |
+          git clone https://github.com/marijnheule/drat-trim.git /tmp/drat-trim
+          git -C /tmp/drat-trim checkout --detach 2e3b2dc0ecf938addbd779d42877b6ed69d9a985
+          cc -O2 -o /tmp/drat-trim/drat-trim /tmp/drat-trim/drat-trim.c
+          echo "/tmp/drat-trim" >> $GITHUB_PATH
+
+      # A fuzzer that finds nothing may be broken, so it must find these first.
+      # The plant found least often is found in about 17 of 100 cases of
+      # fuzz_policy, 3 of fuzz_differential and 7 of fuzz_dimacs (2026-12), so
+      # these counts find every plant with a wide margin.
+      - name: Find planted faults
+        run: |
+          python3 tests/fuzz_policy.py 0 30 --selftest
+          python3 tests/fuzz_differential.py 0 200 --selftest
+          python3 tests/fuzz_dimacs.py 0 200 --selftest
+
+      - name: Choose the seeds
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "SEED=0" >> $GITHUB_ENV; echo "ROUNDS=1" >> $GITHUB_ENV
+          else
+            # year and week, and room for 10,000 cases of each fuzzer
+            echo "SEED=$(date -u +%G%V)0000" >> $GITHUB_ENV; echo "ROUNDS=5" >> $GITHUB_ENV
+          fi
+
+      # Every fuzzer prints its first seed, and the seed of a case that fails.
+      - name: Options of the solver
+        run: python3 tests/fuzz_policy.py "$SEED" $((40 * ROUNDS))
+
+      - name: All solvers
+        if: success() || failure()
+        run: python3 tests/fuzz_differential.py "$SEED" $((200 * ROUNDS))
+
+      - name: Sessions, assumptions and added clauses
+        if: success() || failure()
+        run: eigenscript tests/fuzz_sessions.eigs "$SEED" $((2000 * ROUNDS))
+
+      - name: The DIMACS reader
+        if: success() || failure()
+        run: python3 tests/fuzz_dimacs.py "$SEED" $((2000 * ROUNDS))
+
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build EigenScript at the version in ci.yml
+        run: |
+          version=$(grep -oP 'git clone --branch \K\S+(?= --depth 1 https://github.com/InauguralSystems/EigenScript.git)' .github/workflows/ci.yml)
+          git clone --branch "$version" --depth 1 https://github.com/InauguralSystems/EigenScript.git /tmp/eigenscript
+          make -C /tmp/eigenscript -j"$(nproc)" build
+
+      - name: Compile the solver and compare it with the interpreter
+        run: |
+          git clone https://github.com/InauguralSystems/ouroboros.git /tmp/ouroboros
+          git -C /tmp/ouroboros checkout --detach d9a8a8d89bd935d11504676a5b653b7ccf7ae4d0
+          python3 tests/check_aot.py --ouroboros /tmp/ouroboros --eigenscript /tmp/eigenscript
+
+  speed:
+    # Not ubuntu-latest: another C compiler builds another interpreter.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build EigenScript at the version in ci.yml
+        run: |
+          version=$(grep -oP 'git clone --branch \K\S+(?= --depth 1 https://github.com/InauguralSystems/EigenScript.git)' .github/workflows/ci.yml)
+          git clone --branch "$version" --depth 1 https://github.com/InauguralSystems/EigenScript.git /tmp/eigenscript
+          make -C /tmp/eigenscript -j"$(nproc)" build
+          echo "/tmp/eigenscript/src" >> $GITHUB_PATH
+
+      - name: Install valgrind
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends valgrind
+
+      - name: Count the instructions of a few fixed runs
+        run: python3 tests/check_speed.py
