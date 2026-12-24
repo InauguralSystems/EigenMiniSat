@@ -18,6 +18,28 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+
+def arguments():
+    parser = argparse.ArgumentParser(description="Compile minisat.eigs and compare the program with the interpreter.")
+    parser.add_argument("--ouroboros", type=Path, required=True, help="a checkout of ouroboros")
+    parser.add_argument("--eigenscript", type=Path, required=True, help="a checkout of EigenScript, built")
+    parser.add_argument("--output", type=Path, help="where to leave the native program")
+    args = parser.parse_args()
+    args.build = args.ouroboros.resolve() / "aot/build.sh"
+    args.interpreter = args.eigenscript.resolve() / "src/eigenscript"
+    if not args.build.is_file():
+        parser.error(f"{args.build} not found: --ouroboros is a checkout of ouroboros")
+    if not os.access(args.interpreter, os.X_OK):
+        parser.error(f"{args.interpreter} not found: --eigenscript is a checkout of EigenScript, built")
+    return args
+
+
+if __name__ == "__main__":
+    ARGS = arguments()
+    # support finds an interpreter when it is imported. It must be this one,
+    # and none has to be on the PATH.
+    os.environ["EIGENSCRIPT_BIN"] = str(ARGS.interpreter)
+
 from support import ROOT, without_times
 from test_corpus import MANIFEST, ONLY_CDCL
 
@@ -70,22 +92,20 @@ def compare(interpreted, native, lines):
     return different
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--ouroboros", type=Path, required=True)
-    parser.add_argument("--eigenscript", type=Path, required=True)
-    parser.add_argument("--output", type=Path, help="where to leave the native program")
-    args = parser.parse_args()
-    eigs = args.eigenscript.resolve() / "src/eigenscript"
+def main(args):
     with tempfile.TemporaryDirectory(prefix="eigenminisat-aot-") as directory:
         output = (args.output or Path(directory, "minisat")).resolve()
-        subprocess.run(["bash", str(args.ouroboros.resolve() / "aot/build.sh"), str(ROOT / "minisat.eigs"), str(output)],
-                       env={**os.environ, "EIGS_DIR": str(args.eigenscript.resolve()), "EIGS": str(eigs)}, check=True)
+        built = subprocess.run(["bash", str(args.build), str(ROOT / "minisat.eigs"), str(output)],
+                               env={**os.environ, "EIGS_DIR": str(args.eigenscript.resolve()),
+                                    "EIGS": str(args.interpreter)})
+        if built.returncode:
+            print(f"The compiler failed (exit {built.returncode}).", file=sys.stderr)
+            return 1
         lines = command_lines()
-        different = compare([str(eigs), str(ROOT / "minisat.eigs")], [str(output)], lines)
+        different = compare([str(args.interpreter), str(ROOT / "minisat.eigs")], [str(output)], lines)
     print(f"{len(lines)} command lines, {len(different)} different")
     return 1 if different else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(ARGS))
