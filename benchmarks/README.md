@@ -267,12 +267,15 @@ diagnostic, because opposite differences cancel in it.
 - `failure.json`: why the run failed, if it did. One that stopped early has the
   status `incomplete` in `run.json`, and lacks the files that come later.
 
-**On a pull request** that touches a file the harness reads, the workflow runs
-`--smoke`: the same steps with a SAT scheduling instance, an UNSAT cover instance
-and the 3x3 rung, which every arm solves in well under the 10 s it gets. It fails
-unless each run ends with a verified certificate, or, for MiniSat's UNSAT, a
-confirmed one. The workflow's path list is exactly the set of files that the
-harness reads; `test_competition.py` derives that set.
+**On a pull request** that touches a file the harness reads, and on a push of one to
+`main`, the workflow runs `--smoke`: the same steps with a SAT scheduling instance,
+an UNSAT cover instance and the 3x3 rung, which every arm solves in well under the
+10 s it gets. It fails unless each run ends with a verified certificate, or, for
+MiniSat's UNSAT, a confirmed one. The workflow's path list is exactly the set of
+files that the harness reads; `test_competition.py` derives that set. Kissat and
+CaDiCaL are kept in GitHub's cache under the commits they are pinned to. A pull
+request can read only what runs on `main` saved, which is why pushes run the smoke
+too.
 
 **Tests.** `test_competition.py` runs the harness with stand-ins for all five tools,
 so it needs none of them. It covers the rules above, and compares the arithmetic, the

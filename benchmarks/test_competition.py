@@ -878,8 +878,9 @@ class Documents(Harness):
             new = loaded_by(pending.pop()) - read
             read |= new
             pending += new
-        listed = re.search(r"\n  pull_request:\n    branches: \[main\]\n    paths:\n((?:      - .+\n)+)", workflow)
-        self.assertEqual(re.findall(r"- (.+)", listed[1]), sorted(read))
+        for event in "pull_request", "push":
+            listed = re.search(rf"\n  {event}:\n    branches: \[main\]\n    paths:\n((?:      - .+\n)+)", workflow)
+            self.assertEqual(re.findall(r"- (.+)", listed[1]), sorted(read), event)
 
 
 class Sample(Harness):
