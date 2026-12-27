@@ -225,10 +225,33 @@ define real_path(path) as:
     catch e:
         return null
 
+# Whether every line of a file is one of a proof: perhaps "d ", then literals,
+# then 0. The last may be cut short, as a full disk leaves it, but not when it
+# is the only one: that could be any number. Pieces keep the matcher's memory
+# small, and it takes no text with a zero byte.
+define looks_like_proof(text) as:
+    if contains of [text, "\0"]:
+        return false
+    local start is 0
+    local size is len of text
+    loop while start < size:
+        local end is index_of of [text, "\n", min of [start + 4096, size]]
+        local tail is ""
+        if end < 0:
+            end is size
+            if start > 0 or contains of [text, "\n"]:
+                tail is "(d|(d )?(-?[1-9][0-9]* )*(-|0|-?[1-9][0-9]*)?)?"
+        else:
+            end is end + 1
+        if (regex_match of [text[start:end], "^((d )?(-?[1-9][0-9]* )*0\n)*" + tail + "$"]) == []:
+            return false
+        start is end
+    return true
+
 # The proof replaces the file at its path, so refuse what can only be a
 # mistake: something that is no file, the place where the answer goes, and a
 # file that is no proof, such as the formula, or another one because the path
-# was forgotten. A line of a proof begins with a literal or with "d ".
+# was forgotten.
 define check_proof_path(path) as:
     if path != "-" and not (file_exists of path):
         return null
@@ -249,7 +272,7 @@ define check_proof_path(path) as:
         if starts_with of [reason, f"'{path}': "]:
             reason is reason[(len of path) + 4:]
         die of f"--proof would overwrite '{path}', which cannot be read to check that it is a proof: {reason}"
-    if old != "" and not ((starts_with of [old, "d "]) or (contains of ["-0123456789", old[0]])):
+    if not (looks_like_proof of old):
         die of f"--proof would overwrite '{path}', which does not look like a proof"
 
 # An option that the chosen solver or benchmark does not read is a mistake.

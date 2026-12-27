@@ -108,8 +108,8 @@ drat-trim tests/corpus/pigeonhole_4_3.cnf refutation.drat    # prints "s VERIFIE
 
 The solver keeps the proof in memory and writes it when the search has ended,
 before the `s` line appears, so `PATH` has to be a file and not a pipe. If there
-is a file already, it must look like a proof: a mistyped path does not cost you
-a formula. To see that, the solver reads the whole file, so one of more than
+is a file already, every line of it must be one of a proof: a mistyped path does
+not cost you a formula or your notes. To see that, the solver reads the whole file, so one of more than
 512 MiB has to be removed first. The file stays empty when the formula was not
 refuted, and when the refutation uses what `--gf2` derived, because a checker
 only knows the clauses in the file.

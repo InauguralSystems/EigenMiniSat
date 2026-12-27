@@ -272,6 +272,26 @@ define read_text(path, cap) as:
             done = self.run_cli("--restart-policy", "Luby", *args)
             self.check_refused(done, 'option restart_policy must be one of ema, luby, geometric, none; got "Luby"\n')
 
+    def test_only_a_proof_is_replaced(self):
+        """Every line counts, not only how the file begins."""
+        path = self.dir / "old"
+        many = b"1 -2 0\n" * 3000
+        for text in (b"- buy milk\n- only copy\n", b"2024-01-01,5\n", b"1 2 3\n4 5 6\n", b"---\na: 1\n",
+                     b"-----BEGIN PRIVATE KEY-----\nabc\n", b"d is for dog\n", b"12345", b"0",
+                     b"1 0\n\n1 0\n", b"0\n\0", many + b"hello\n" + many, many + b"hello"):
+            for formula in "sat.cnf", "unsat.cnf":
+                with self.subTest(text=text[-30:], formula=formula):
+                    path.write_bytes(text)
+                    self.check_refused(self.run_cli("--proof", "old", formula), "which does not look like a proof")
+                    self.assertEqual(path.read_bytes(), text)
+        # the last line of a proof may be cut short
+        for text in (b"", b"0\n", b"d 1 -2 0\n0\n", b"1 0\nd", b"1 0\nd ", b"1 0\n-", b"1 0\nd 1 -23",
+                     b"1 0\n2 0", many, many + b"d 1 "):
+            with self.subTest(text=text[-30:]):
+                path.write_bytes(text)
+                self.assertEqual(self.run_cli("--proof", "old", "unsat.cnf").returncode, 20)
+                self.assertNotEqual(path.read_bytes(), text)
+
     def test_a_mistake_leaves_the_last_proof(self):
         """A mistake that shows before the search begins does not cost a proof
         that took hours."""
