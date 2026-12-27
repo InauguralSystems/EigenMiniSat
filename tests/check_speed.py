@@ -30,7 +30,8 @@ ENVIRONMENT = {**os.environ, "EIGS_HASH_KEY": "0123456789abcdef" * 2}
 # formula: the arguments of benchmarks/dump_cnf.eigs; options: those of the
 # solver. The conflicts are counted because a run with another number of them is
 # another search.
-Run = namedtuple("Run", "what formula options conflicts million_instructions")
+# old_proof: the bytes of a proof that the run's --proof replaces, or 0.
+Run = namedtuple("Run", "what formula options conflicts million_instructions old_proof", defaults=(0,))
 # The reader that cuts long lines into pieces made the third and fourth rows
 # 6 % and 13 % cheaper (2026-12-24).
 RUNS = [
@@ -41,21 +42,35 @@ RUNS = [
     Run("reading 60,000 clauses", "random-3sat 20000 60000 1", "--conflict-limit 1", 1, 1664),
     # and a search that needs no conflict after that
     Run("finding and solving 3,600 XORs", "tseitin 60 60 0", "--gf2", 0, 6420),
+    # which is checked before the search; without one the run takes 90, and
+    # with regex_match and pieces of 4 KiB it took 5,425
+    Run("checking an old proof of 5 MB", "tseitin 4 4 1", "--conflict-limit 1", 1, 361, 5000000),
 ]
+# Lines like those of a proof
+PROOF_LINES = b"d 1 -23 456 -7890 12345 0\n1 -23 456 -7890 0\n"
+
+
+def prepare(run, directory):
+    """Write the formula of a run, and its old proof, and return the formula's path."""
+    cnf = Path(directory, "formula.cnf")
+    with cnf.open("w") as out:
+        subprocess.run([EIGS, str(ROOT / "benchmarks/dump_cnf.eigs"), *run.formula.split()],
+                       stdout=out, check=True, timeout=120)
+    if run.old_proof:
+        Path(directory, "old.drat").write_bytes(PROOF_LINES * (run.old_proof // len(PROOF_LINES)))
+    return cnf
 
 
 def command(run, cnf):
     """The solver's part of a run."""
-    return [EIGS, str(ROOT / "minisat.eigs"), *run.options.split(), str(cnf)]
+    proof = ["--proof", str(cnf.parent / "old.drat")] if run.old_proof else []
+    return [EIGS, str(ROOT / "minisat.eigs"), *run.options.split(), *proof, str(cnf)]
 
 
 def measure(run):
     """The conflicts of a run and how many million instructions it takes."""
     with tempfile.TemporaryDirectory(prefix="eigenminisat-speed-") as directory:
-        cnf, counts = Path(directory, "formula.cnf"), Path(directory, "counts")
-        with cnf.open("w") as out:
-            subprocess.run([EIGS, str(ROOT / "benchmarks/dump_cnf.eigs"), *run.formula.split()],
-                           stdout=out, check=True, timeout=120)
+        cnf, counts = prepare(run, directory), Path(directory, "counts")
         done = subprocess.run(["valgrind", "--tool=cachegrind", "--cache-sim=no", f"--cachegrind-out-file={counts}",
                                *command(run, cnf)],
                               capture_output=True, text=True, timeout=600, env=ENVIRONMENT)

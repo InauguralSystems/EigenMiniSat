@@ -68,7 +68,7 @@ of the search and the time in seconds. `--quiet` leaves them out.
 |---|---|
 | `--model` | print the satisfying assignment |
 | `--proof PATH` | write a DRAT refutation to `PATH`, replacing the one that is there |
-| `--time-limit SEC` | stop after about `SEC` seconds of reading and solving |
+| `--time-limit SEC` | stop after about `SEC` seconds, counted from the start |
 | `--conflict-limit N` | stop after `N` conflicts; this limit is the same on every machine |
 | `--gf2` | first solve the XOR constraints in the formula, see [below](#parity-constraints) |
 | `--verbose` | print the counters every few seconds |
@@ -89,11 +89,12 @@ together, 512 MiB of text. When learnt clauses fill the clause storage, the
 solver deletes them early; it answers `s UNKNOWN` if the formula leaves too
 little room for that. The time limit counts from the start, but it cannot end
 the reading of the file or the preparation of the search, which take about 1.8
-seconds together for 600,000 clauses on a 2.1 GHz Xeon. To limit memory, use
-`ulimit -v`: the runtime then ends with status 71 and `out of memory` on stderr.
-The runtime's own `EIGS_MAX_HEAP` (a number of bytes) ends the solver with
-status 1 instead, but it does not count everything the runtime uses, and under
-it the runtime compiles nothing, so the solver takes about twice as long.
+seconds together for 600,000 clauses on a 2.1 GHz Xeon, nor the check of an old
+proof ([below](#checking-an-answer)). To limit memory, use `ulimit -v`: the
+runtime then ends with status 71 and `out of memory` on stderr. The runtime's
+own `EIGS_MAX_HEAP` (a number of bytes) ends the solver with status 1 instead,
+but it does not count everything the runtime uses, and under it the runtime
+compiles nothing, so the solver takes about twice as long.
 
 ## Checking an answer
 
@@ -107,12 +108,22 @@ drat-trim tests/corpus/pigeonhole_4_3.cnf refutation.drat    # prints "s VERIFIE
 ```
 
 The solver keeps the proof in memory and writes it when the search has ended,
-before the `s` line appears, so `PATH` has to be a file and not a pipe. If there
-is a file already, every line of it must be one of a proof: a mistyped path does
-not cost you a formula or your notes. To see that, the solver reads the whole file, so one of more than
-512 MiB has to be removed first. The file stays empty when the formula was not
-refuted, and when the refutation uses what `--gf2` derived, because a checker
-only knows the clauses in the file.
+before the `s` line appears, so `PATH` has to be a file and not a pipe. A file
+that is there already is replaced only when each of its lines is written the way
+the solver writes a line of a proof: nonzero integers without `+` or leading
+zeros, each followed by one space, then `0`, perhaps after `d `. The last line
+may be cut short, as a full disk leaves it, unless it is the only one. Any other
+file is kept and the solver stops with an error, even when the file is a proof
+with other spacing or CRLF line ends: remove it yourself. So a mistyped path
+does not cost you a formula, whose `p` line is no line of a proof, nor notes in
+words. A file of nothing but lines of that form, though, such as the clauses of
+a formula without its `p` line, cannot be told from a proof, and is replaced. To
+check the file, the solver reads all of it, so one of more than 512 MiB has to
+be removed first. The check takes about a second for 200 MB on a 2.3 GHz Xeon;
+the bytes of a last line that was cut short take about four times as long as the
+others. The file stays empty when the formula was not refuted, and when the
+refutation uses what `--gf2` derived, because a checker only knows the clauses
+in the file.
 
 ## Parity constraints
 

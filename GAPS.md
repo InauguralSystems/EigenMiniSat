@@ -21,6 +21,7 @@ ES is [EigenScript](https://github.com/InauguralSystems/EigenScript), OU is
 | A lambda that uses a variable of its function, and the elements of a `byte_buffer`, do not compile to a native program | [OU#337], [OU#449] | `lib/xor.eigs` uses neither |
 | `range` builds a list first and takes no more than 1,000,000 elements | [ES#3243] | `loop while` over variables, clauses and literals |
 | `trim` keeps a vertical tab and a form feed | [ES#3293] | `_dimacs_blanks` in `lib/dimacs.eigs` |
+| No builtin only answers whether a text matches a regular expression: `regex_match` also asks for every group, which takes ten times as long and up to 16 bytes for every byte of the text | [ES#3330] | `looks_like_proof` in `minisat.eigs` uses `regex_find`, which asks for no group but copies every match |
 | The `args` module cannot be told which options take a value | [ES#3288] | `minisat.eigs` reads its arguments itself |
 | `write` does not notice that standard output failed | [ES#3286] | Answers go through `print` |
 | `exec_capture` cuts off output after 10 MB | [ES#3287] | Compressed formulas are refused, not decompressed |
@@ -35,7 +36,7 @@ ES is [EigenScript](https://github.com/InauguralSystems/EigenScript), OU is
 |---|---|---|
 | A buffer made by `buffer` holds at most 10,000,000 numbers | [ES#3295] | The limits on variables and literals in the README |
 | A failed read looks like the end of the file | [ES#3285] | A formula on a bad disk is refused as damaged, without the real reason |
-| A file can only be read whole, and not beyond 512 MiB | [ES#3291] | The text of the formula stays in memory while it is read, and `--proof` reads an old proof whole to see how it begins |
+| A file can only be read whole, and not beyond 512 MiB | [ES#3291] | The text of the formula stays in memory while it is read, and `--proof` reads an old proof whole to check every line of it |
 | `read_line` reads a line of any length | [ES#3313] | A formula on a named pipe or a socket is measured line by line, so one line can take more memory than the README allows |
 | A dropped list or dict, and what it holds, can stay in memory until the collector's next pass | [ES#3303], [ES#3308] | A formula with a comment line after every clause takes 1.8 times the memory to read, and a program that uses the package can need more memory than the data it keeps |
 | `write_text` cannot append | [ES#3302] | A proof stays in memory until the search ends |
@@ -46,7 +47,7 @@ ES is [EigenScript](https://github.com/InauguralSystems/EigenScript), OU is
 
 | Gap | Issue |
 |---|---|
-| Regular expressions: anchors after a match, an exhausted `regexec`, quadratic `regex_find` | [ES#3282], [ES#3283], [ES#3300] |
+| Regular expressions: anchors after a match, an exhausted `regexec`, quadratic `regex_find`, another meaning once a window is open | [ES#3282], [ES#3283], [ES#3300], [ES#3331] |
 | `dispatch` with its arguments in a variable leaks what the handler returns | [ES#3301] |
 | `int_vector_fill` takes many times what `fill` takes | [ES#3297] |
 | A stack overflow prints thousands of lines | [ES#3290] |
@@ -87,6 +88,8 @@ ES is [EigenScript](https://github.com/InauguralSystems/EigenScript), OU is
 [ES#3310]: https://github.com/InauguralSystems/EigenScript/issues/3310
 [ES#3313]: https://github.com/InauguralSystems/EigenScript/issues/3313
 [ES#3316]: https://github.com/InauguralSystems/EigenScript/issues/3316
+[ES#3330]: https://github.com/InauguralSystems/EigenScript/issues/3330
+[ES#3331]: https://github.com/InauguralSystems/EigenScript/issues/3331
 [OU#231]: https://github.com/InauguralSystems/ouroboros/issues/231
 [OU#337]: https://github.com/InauguralSystems/ouroboros/issues/337
 [OU#422]: https://github.com/InauguralSystems/ouroboros/issues/422
