@@ -1,12 +1,26 @@
-# name|path|expected|nvars|nclauses|family
+# Every checked-in formula: name|path|answer|variables|clauses|family
+# Formulas of different families must differ in more than the order of their
+# clauses (tests/test_corpus.py), or a result counts twice.
+simple-sat|tests/fixtures/simple_sat.cnf|SAT|3|3|basic
+unit-unsat|tests/fixtures/unit_unsat.cnf|UNSAT|1|2|basic
+satlib-trailer-sat|tests/fixtures/satlib_trailer_sat.cnf|SAT|3|3|basic
+satlib-trailer-unsat|tests/fixtures/satlib_trailer_unsat.cnf|UNSAT|1|2|basic
 multiline-sat|tests/corpus/multiline_sat.cnf|SAT|4|4|layout
 multi-clause-line-unsat|tests/corpus/multi_clause_line_unsat.cnf|UNSAT|2|4|layout
+empty-clause-unsat|tests/corpus/empty_clause_unsat.cnf|UNSAT|2|2|layout
+long-clause-sat|tests/corpus/long_clause_sat.cnf|SAT|20|6|wide
 triangle-3color-sat|tests/corpus/triangle_3color_sat.cnf|SAT|9|21|graph-coloring
 odd-wheel-6-3color-unsat|tests/corpus/odd_wheel_6_3color_unsat.cnf|UNSAT|18|54|graph-coloring
+pigeonhole-3-2-unsat|tests/fixtures/pigeonhole_3_2.cnf|UNSAT|6|12|pigeonhole
 pigeonhole-4-3-unsat|tests/corpus/pigeonhole_4_3.cnf|UNSAT|12|34|pigeonhole
-long-clause-sat|tests/corpus/long_clause_sat.cnf|SAT|20|6|wide
+pigeonhole-6-5-unsat|tests/fixtures/pigeonhole_6_5.cnf|UNSAT|30|141|pigeonhole
 xor-contradiction-unsat|tests/corpus/xor_contradiction_unsat.cnf|UNSAT|2|4|parity
 xor-ladder-sat|tests/corpus/xor_ladder_sat.cnf|SAT|6|10|parity
+xor-chain-unsat|tests/corpus/xor_chain_unsat.cnf|UNSAT|9|32|parity
+tseitin-torus-3x3-odd|tests/fixtures/tseitin_torus_3x3_odd.cnf|UNSAT|18|72|tseitin
+tseitin-torus-4x4-odd|tests/fixtures/tseitin_torus_4x4_odd.cnf|UNSAT|32|128|tseitin
+guarded-torus-3x3|tests/corpus/guarded_torus_3x3.cnf|UNSAT|21|76|guarded
+guarded-random-3sat|tests/corpus/guarded_random_3sat.cnf|UNSAT|66|282|guarded
 satlib-style-pigeonhole-5-4|tests/corpus/vendor/satlib_style_pigeonhole_5_4.cnf|UNSAT|20|75|vendored-pigeonhole
 satlib-style-odd-wheel-8-3color|tests/corpus/vendor/satlib_style_odd_wheel_8_3color.cnf|UNSAT|24|74|vendored-graph-coloring
-satlib-style-xor-triangle-8|tests/corpus/vendor/satlib_style_xor_triangle_8.cnf|SAT|24|32|vendored-parity
+satlib-style-xor-triangle-8|tests/corpus/vendor/satlib_style_xor_triangle_8.cnf|SAT|24|32|vendored-two-of-three

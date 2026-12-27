@@ -1,1725 +1,279 @@
-# lint: loaded-by ../minisat.eigs -- module fragment: the entry point (or the EigenOS ROM bundle) composes lib/ (#460)
-# ============================================================
-# Generated benchmark families
-# ============================================================
+# lint: loaded-by ../minisat.eigs -- the entry point also loads the solvers this file calls
+# Benchmarks. Each measures one thing. A wrong answer ends the run with an
+# error: every model is checked, and so is every refutation of a formula whose
+# answer is known or that another solver can answer as well. Compare
+# counters freely: they are the same on every machine and every run. Compare
+# times only on one machine, over several runs.
 
-load_file of "lib/text_builder.eigs"
+load_file of "families.eigs"
 
-define chain_case(n, contradictory) as:
-    local clauses is []
-    append of [clauses, [1]]
-    for i in range of (n - 1):
-        local v is i + 1
-        append of [clauses, [0 - v, v + 1]]
-    if contradictory != 0:
-        append of [clauses, [0 - n]]
-    else:
-        append of [clauses, [n]]
-    local label is f"chain-sat-{n}"
-    if contradictory != 0:
-        label is f"chain-unsat-{n}"
-    return {
-        "name": label,
-        "nvars": n,
-        "clauses": clauses
-    }
+define _bench_fail(message) as:
+    throw of {"kind": "bench", "message": message}
 
-define pigeon_var(pigeon, hole, holes) as:
-    return (pigeon * holes) + hole + 1
+define _bench_ms(started) as:
+    return (floor of (((monotonic_ns of null) - started) / 10000)) / 100
 
-define pigeonhole_case(pigeons, holes) as:
-    local clauses is []
+define _bench_check(formula, result) as:
+    if formula.expected != null and result.status != formula.expected:
+        _bench_fail of f"{formula.name}: {result.status}, but it is {formula.expected}"
+    if result.status == "SAT" and not (model_satisfies of [formula.nvars, formula.clauses, result.model]):
+        _bench_fail of f"{formula.name}: the model is wrong"
 
-    for p in range of pigeons:
-        local atleast is []
-        for h in range of holes:
-            append of [atleast, pigeon_var of [p, h, holes]]
-        append of [clauses, atleast]
+# Check the answer of a solver and print one line of counters.
+define _bench_report(label, formula, result, started) as:
+    local ms is _bench_ms of started
+    _bench_check of [formula, result]
+    local line is f"{label} {formula.name}: status={result.status} vars={formula.nvars} clauses={len of formula.clauses}"
+    for name in keys of result:
+        if (type of result[name]) == "num":
+            line is line + f" {name}={result[name]}"
+    print of f"{line} ms={ms}"
+    return result
 
-    for p in range of pigeons:
-        for h1 in range of holes:
-            local h2 is h1 + 1
-            loop while h2 < holes:
-                append of [clauses, [0 - (pigeon_var of [p, h1, holes]), 0 - (pigeon_var of [p, h2, holes])]]
-                h2 += 1
+define _bench_solve(label, formula, options is null) as:
+    local started is monotonic_ns of null
+    return _bench_report of [label, formula, solve_cnf_cdcl of [formula.nvars, formula.clauses, options], started]
 
-    for h in range of holes:
-        for p1 in range of pigeons:
-            local p2 is p1 + 1
-            loop while p2 < pigeons:
-                append of [clauses, [0 - (pigeon_var of [p1, h, holes]), 0 - (pigeon_var of [p2, h, holes])]]
-                p2 += 1
+# A random formula. Up to 60 variables, another solver finds its answer.
+define _bench_random(nvars, nclauses, seed) as:
+    local formula is random_3sat_case of [nvars, nclauses, seed]
+    if nvars <= 60:
+        formula.expected is (solve_cnf_persistent of [nvars, formula.clauses]).status
+    return formula
 
-    return {
-        "name": f"pigeonhole-{pigeons}-{holes}",
-        "nvars": pigeons * holes,
-        "clauses": clauses
-    }
-
-define xor_triangle_case(repeats) as:
-    local clauses is []
-    for r in range of repeats:
-        local base is (r * 3)
-        local a is base + 1
-        local b is base + 2
-        local c is base + 3
-        append of [clauses, [a, b, c]]
-        append of [clauses, [0 - a, b, c]]
-        append of [clauses, [a, 0 - b, c]]
-        append of [clauses, [a, b, 0 - c]]
-    return {
-        "name": f"xor-triangle-{repeats}",
-        "nvars": repeats * 3,
-        "clauses": clauses
-    }
-
-define grid_var(row, col, cols) as:
-    return (row * cols) + col + 1
-
-define grid_implication_case(rows, cols, contradictory) as:
-    local clauses is []
-    append of [clauses, [1]]
-
-    for r in range of rows:
-        for c in range of cols:
-            local v is grid_var of [r, c, cols]
-            if c + 1 < cols:
-                append of [clauses, [0 - v, grid_var of [r, c + 1, cols]]]
-            if r + 1 < rows:
-                append of [clauses, [0 - v, grid_var of [r + 1, c, cols]]]
-
-    local last is grid_var of [rows - 1, cols - 1, cols]
-    if contradictory != 0:
-        append of [clauses, [0 - last]]
-    else:
-        append of [clauses, [last]]
-
-    local label is f"grid-sat-{rows}x{cols}"
-    if contradictory != 0:
-        label is f"grid-unsat-{rows}x{cols}"
-    return {
-        "name": label,
-        "nvars": rows * cols,
-        "clauses": clauses
-    }
-
-define wide_clause_case(nvars, width, groups) as:
-    local clauses is []
-    for g in range of groups:
-        local clause is []
-        for i in range of width:
-            local v is ((g * width + i) % nvars) + 1
-            local lit is v
-            if ((g + i) % 3) == 1:
-                lit is 0 - v
-            append of [clause, lit]
-        append of [clauses, clause]
-    return {
-        "name": f"wide-{nvars}-{width}-{groups}",
-        "nvars": nvars,
-        "clauses": clauses
-    }
-
-define graph_color_var(node, color, colors) as:
-    return (node * colors) + color + 1
-
-define complete_graph_color_case(nodes, colors) as:
-    local clauses is []
-    for node in range of nodes:
-        local atleast is []
-        for color in range of colors:
-            append of [atleast, graph_color_var of [node, color, colors]]
-        append of [clauses, atleast]
-
-        for color_a in range of colors:
-            local color_b is color_a + 1
-            loop while color_b < colors:
-                append of [clauses, [0 - (graph_color_var of [node, color_a, colors]), 0 - (graph_color_var of [node, color_b, colors])]]
-                color_b += 1
-
-    for left in range of nodes:
-        local right is left + 1
-        loop while right < nodes:
-            for color in range of colors:
-                append of [clauses, [0 - (graph_color_var of [left, color, colors]), 0 - (graph_color_var of [right, color, colors])]]
-            right += 1
-
-    local expected_status is "SAT"
-    if nodes > colors:
-        expected_status is "UNSAT"
-
-    return {
-        "name": f"k{nodes}-{colors}color",
-        "nvars": nodes * colors,
-        "clauses": clauses,
-        "expected": expected_status
-    }
-
-# ------------------------------------------------------------
-# Tseitin formulas over a toroidal grid -- the hard XOR family
-# ------------------------------------------------------------
-# Every edge of a 4-regular rows x cols torus carries a variable, and every
-# vertex constrains the XOR of its four incident edges to that vertex's
-# charge. With an odd total charge the formula is UNSAT, and resolution
-# refutations of a Tseitin formula over a graph with expansion e need size
-# 2^Omega(e) -- for the torus that is 2^Omega(min(rows, cols)) (Urquhart 1987).
-#
-# This is a *different* hardness mechanism from pigeonhole. Pigeonhole is hard
-# because of counting; Tseitin is hard because of parity plus graph expansion.
-# A solver change that helps both is real; one that helps only pigeonhole is
-# exploiting counting structure. `xor_triangle_case` is the tractable regime
-# (it is SAT and closes with zero conflicts) -- keep it as the easy baseline,
-# not as the XOR pressure case.
-#
-# rows and cols must be >= 3 so a vertex's four incident edges stay distinct.
-
-define torus_h_edge(row, col, cols) as:
-    return (row * cols) + col + 1
-
-define torus_v_edge(row, col, rows, cols) as:
-    return (rows * cols) + (row * cols) + col + 1
-
-define tseitin_vertex_edges(row, col, rows, cols) as:
-    local left is (col + cols - 1) % cols
-    local up is (row + rows - 1) % rows
-    local edges is []
-    append of [edges, torus_h_edge of [row, col, cols]]
-    append of [edges, torus_h_edge of [row, left, cols]]
-    append of [edges, torus_v_edge of [row, col, rows, cols]]
-    append of [edges, torus_v_edge of [up, col, rows, cols]]
-    return edges
-
-define tseitin_parity_clauses(edges, charge) as:
-    # XOR(edges) == charge, expanded as the 2^(degree-1) clauses that forbid
-    # each assignment of the wrong parity. The clause forbidding assignment a
-    # is false exactly at a: negate the literals a sets true.
-    local degree is len of edges
-    local total is 1
-    for _bit in range of degree:
-        total is total * 2
-    local out is []
-    for mask in range of total:
-        local rest is mask
-        local ones is 0
-        local clause is []
-        local j is 0
-        loop while j < degree:
-            if (rest % 2) == 1:
-                ones += 1
-                append of [clause, 0 - edges[j]]
-            else:
-                append of [clause, edges[j]]
-            rest is floor of (rest / 2)
-            j += 1
-        if (ones % 2) != charge:
-            append of [out, clause]
-    return out
-
-define tseitin_torus_case(rows, cols, charge_odd) as:
-    if rows < 3:
-        rows is 3
-    if cols < 3:
-        cols is 3
-    local clauses is []
-    for row in range of rows:
-        for col in range of cols:
-            # A single unit of charge makes the total odd, hence UNSAT.
-            local charge is 0
-            if charge_odd != 0:
-                if row == 0:
-                    if col == 0:
-                        charge is 1
-            local edges is tseitin_vertex_edges of [row, col, rows, cols]
-            for vertex_clause in (tseitin_parity_clauses of [edges, charge]):
-                append of [clauses, vertex_clause]
-
-    local expected_status is "SAT"
-    local label is f"tseitin-torus-{rows}x{cols}-even"
-    if charge_odd != 0:
-        expected_status is "UNSAT"
-        label is f"tseitin-torus-{rows}x{cols}-odd"
-
-    return {
-        "name": label,
-        "nvars": 2 * rows * cols,
-        "clauses": clauses,
-        "expected": expected_status
-    }
-
-define benchmark_cases(size) as:
-    if size < 1:
-        size is 1
-    local cases is []
-    append of [cases, chain_case of [20 * size, 0]]
-    append of [cases, chain_case of [20 * size, 1]]
-    append of [cases, pigeonhole_case of [size + 2, size + 1]]
-    local tri_repeats is size + 2
-    append of [cases, xor_triangle_case of tri_repeats]
-    return cases
-
-define heuristic_pressure_cases(size) as:
-    if size < 1:
-        size is 1
-    local heuristic_cases is []
-    append of [heuristic_cases, pigeonhole_case of [size + 3, size + 2]]
-    append of [heuristic_cases, complete_graph_color_case of [size + 4, size + 2]]
-    append of [heuristic_cases, xor_triangle_case of (size + 3)]
-    return heuristic_cases
-
-define heuristic_policy_options() as:
-    local heuristic_policies is []
-    append of [heuristic_policies, {
-        "name": "geom-saved",
-        "restart_policy": "geometric",
-        "restart_first": 3,
-        "restart_growth": 2,
-        "phase_policy": "saved"
-    }]
-    append of [heuristic_policies, {
-        "name": "luby-saved",
-        "restart_policy": "luby",
-        "restart_first": 3,
-        "restart_growth": 2,
-        "phase_policy": "saved"
-    }]
-    append of [heuristic_policies, {
-        "name": "geom-positive",
-        "restart_policy": "geometric",
-        "restart_first": 3,
-        "restart_growth": 2,
-        "phase_policy": "positive"
-    }]
-    append of [heuristic_policies, {
-        "name": "geom-negative",
-        "restart_policy": "geometric",
-        "restart_first": 3,
-        "restart_growth": 2,
-        "phase_policy": "negative"
-    }]
-    append of [heuristic_policies, {
-        "name": "luby-negative",
-        "restart_policy": "luby",
-        "restart_first": 2,
-        "restart_growth": 2,
-        "phase_policy": "negative"
-    }]
-    return heuristic_policies
-
-define copy_pressure_cases(size) as:
-    if size < 1:
-        size is 1
-    local copy_cases is []
-    local copy_pigeon is pigeonhole_case of [size + 3, size + 2]
-    append of [copy_cases, {
-        "name": copy_pigeon.name,
-        "nvars": copy_pigeon.nvars,
-        "clauses": copy_pigeon.clauses,
-        "expected": "UNSAT"
-    }]
-    local copy_graph is complete_graph_color_case of [size + 3, size + 2]
-    append of [copy_cases, copy_graph]
-    local copy_xor is xor_triangle_case of (size + 3)
-    append of [copy_cases, {
-        "name": copy_xor.name,
-        "nvars": copy_xor.nvars,
-        "clauses": copy_xor.clauses,
-        "expected": "SAT"
-    }]
-    local copy_large_pigeon is pigeonhole_case of [size + 4, size + 3]
-    append of [copy_cases, {
-        "name": f"{copy_large_pigeon.name}-larger",
-        "nvars": copy_large_pigeon.nvars,
-        "clauses": copy_large_pigeon.clauses,
-        "expected": "UNSAT"
-    }]
-    local copy_large_graph is complete_graph_color_case of [size + 4, size + 3]
-    append of [copy_cases, {
-        "name": f"{copy_large_graph.name}-larger",
-        "nvars": copy_large_graph.nvars,
-        "clauses": copy_large_graph.clauses,
-        "expected": copy_large_graph.expected
-    }]
-    local copy_large_xor is xor_triangle_case of (size + 5)
-    append of [copy_cases, {
-        "name": f"{copy_large_xor.name}-larger",
-        "nvars": copy_large_xor.nvars,
-        "clauses": copy_large_xor.clauses,
-        "expected": "SAT"
-    }]
-    return copy_cases
-
-define copy_pressure_policies() as:
-    local copy_policies is []
-    append of [copy_policies, {
-        "name": "geom-saved-tight",
-        "restart_policy": "geometric",
-        "restart_first": 2,
-        "restart_growth": 2,
-        "phase_policy": "saved"
-    }]
-    append of [copy_policies, {
-        "name": "geom-saved-tight-lazy",
-        "restart_policy": "geometric",
-        "restart_first": 2,
-        "restart_growth": 2,
-        "phase_policy": "saved",
-        "compact_policy": "lazy"
-    }]
-    append of [copy_policies, {
-        "name": "luby-negative-tight",
-        "restart_policy": "luby",
-        "restart_first": 1,
-        "restart_growth": 2,
-        "phase_policy": "negative"
-    }]
-    append of [copy_policies, {
-        "name": "luby-negative-tight-lazy",
-        "restart_policy": "luby",
-        "restart_first": 1,
-        "restart_growth": 2,
-        "phase_policy": "negative",
-        "compact_policy": "lazy"
-    }]
-    return copy_policies
-
-define large_fixture_cases(size) as:
-    if size < 1:
-        size is 1
-    local cases is []
-    local dim is size + 4
-    append of [cases, grid_implication_case of [dim, dim, 0]]
-    append of [cases, grid_implication_case of [dim, dim, 1]]
-    append of [cases, chain_case of [60 * size, 0]]
-    append of [cases, chain_case of [60 * size, 1]]
-    append of [cases, wide_clause_case of [24 * size, 8, 10 * size]]
-    return cases
-
-DEFAULT_CORPUS_MANIFEST is "tests/corpus/manifest.txt"
-
-define corpus_manifest_path(path) as:
-    if path == null:
-        return DEFAULT_CORPUS_MANIFEST
-    if path == "":
-        return DEFAULT_CORPUS_MANIFEST
-    return path
-
-define _manifest_cell(parts, idx) as:
-    if idx >= (len of parts):
-        return ""
-    return trim of parts[idx]
-
-define parse_corpus_manifest_line(raw_line, line_no) as:
-    local manifest_line is trim of raw_line
-    if manifest_line == "":
-        return null
-    local first is char_at of [manifest_line, 0]
-    if first == "#":
-        return null
-
-    local parts is split of [manifest_line, "|"]
-    assert of [(len of parts) >= 6, f"manifest line {line_no}: expected name|path|expected|nvars|nclauses|family"]
-
-    local entry_name is _manifest_cell of [parts, 0]
-    local entry_path is _manifest_cell of [parts, 1]
-    local entry_expected is _manifest_cell of [parts, 2]
-    local entry_vars_text is _manifest_cell of [parts, 3]
-    local entry_clauses_text is _manifest_cell of [parts, 4]
-    local entry_family is _manifest_cell of [parts, 5]
-
-    assert of [entry_name != "", f"manifest line {line_no}: empty name"]
-    assert of [entry_path != "", f"manifest line {line_no}: empty path"]
-    assert of [entry_expected == "SAT" or entry_expected == "UNSAT", f"manifest line {line_no}: expected SAT or UNSAT"]
-    assert of [(_is_int_token of entry_vars_text) != 0, f"manifest line {line_no}: non-integer var count"]
-    assert of [(_is_int_token of entry_clauses_text) != 0, f"manifest line {line_no}: non-integer clause count"]
-    assert of [entry_family != "", f"manifest line {line_no}: empty family"]
-
-    local entry_vars is floor of (num of entry_vars_text)
-    local entry_clauses is floor of (num of entry_clauses_text)
-    assert of [entry_vars >= 0, f"manifest line {line_no}: negative var count"]
-    assert of [entry_clauses >= 0, f"manifest line {line_no}: negative clause count"]
-
-    return {
-        "name": entry_name,
-        "path": entry_path,
-        "expected": entry_expected,
-        "nvars": entry_vars,
-        "nclauses": entry_clauses,
-        "family": entry_family
-    }
-
-define load_corpus_manifest(manifest_path) as:
-    local selected_manifest is corpus_manifest_path of manifest_path
-    assert of [(file_exists of selected_manifest), f"missing corpus manifest {selected_manifest}"]
-
-    local text is read_text of selected_manifest
-    local lines is split of [text, "\n"]
-    local cases is []
-    local line_no is 0
-    for raw_line in lines:
-        line_no += 1
-        local entry is parse_corpus_manifest_line of [raw_line, line_no]
-        if entry != null:
-            append of [cases, entry]
-
-    assert of [(len of cases) > 0, f"empty corpus manifest {selected_manifest}"]
-    return cases
-
-define external_corpus_cases(manifest_path) as:
-    return load_corpus_manifest of manifest_path
-
-define case_to_dimacs_text_concat(c) as:
-    local text is f"c generated {c.name}\n"
-    text is text + f"p cnf {c.nvars} {len of c.clauses}\n"
-    for clause in c.clauses:
-        local line is ""
-        for lit in clause:
-            line is line + (str of lit) + " "
-        text is text + line + "0\n"
-    return text
-
-define case_to_dimacs_text(c) as:
-    local builder is text_builder_new of null
-    text_builder_append_line of [builder, f"c generated {c.name}"]
-    text_builder_append_line of [builder, f"p cnf {c.nvars} {len of c.clauses}"]
-    for clause in c.clauses:
-        for lit in clause:
-            text_builder_append of [builder, lit]
-            text_builder_append of [builder, " "]
-        text_builder_append_line of [builder, "0"]
-    return text_builder_to_string of builder
-
-define diagnostic_bad_token_text_concat(size) as:
-    local nvars is 8 * size
-    local rows is 8 * size
-    local text is f"c diagnostic bad-token burst\np cnf {nvars} {rows}\n"
-    for i in range of rows:
-        local v is (i % nvars) + 1
-        text is text + f"{v} bad_token_{i} 0\n"
-    return text
-
-define diagnostic_bad_token_text(size) as:
-    local nvars is 8 * size
-    local rows is 8 * size
-    local builder is text_builder_new of null
-    text_builder_append_line of [builder, "c diagnostic bad-token burst"]
-    text_builder_append_line of [builder, f"p cnf {nvars} {rows}"]
-    for i in range of rows:
-        local v is (i % nvars) + 1
-        text_builder_append_line of [builder, f"{v} bad_token_{i} 0"]
-    return text_builder_to_string of builder
-
-define diagnostic_count_bound_text_concat(size) as:
-    local nvars is 6 * size
-    local rows is 5 * size
-    local text is f"c diagnostic count and var bounds\np cnf {nvars} {rows + 2}\n"
-    for i in range of rows:
-        local v is nvars + i + 1
-        text is text + f"{v} 0\n"
-    return text
-
-define diagnostic_count_bound_text(size) as:
-    local nvars is 6 * size
-    local rows is 5 * size
-    local builder is text_builder_new of null
-    text_builder_append_line of [builder, "c diagnostic count and var bounds"]
-    text_builder_append_line of [builder, f"p cnf {nvars} {rows + 2}"]
-    for i in range of rows:
-        local v is nvars + i + 1
-        text_builder_append_line of [builder, f"{v} 0"]
-    return text_builder_to_string of builder
-
-define diagnostic_header_unterminated_text_concat(size) as:
-    local nvars is 4 * size
-    local declared is 2 * size
-    local text is f"c diagnostic duplicate header and unterminated final clause\np cnf {nvars} {declared}\n"
-    text is text + f"p cnf {nvars} {declared}\n"
-    for i in range of declared:
-        local v is (i % nvars) + 1
-        if i + 1 < declared:
-            text is text + f"{v} 0\n"
-        else:
-            text is text + f"{v} "
-    return text
-
-define diagnostic_header_unterminated_text(size) as:
-    local nvars is 4 * size
-    local declared is 2 * size
-    local builder is text_builder_new of null
-    text_builder_append_line of [builder, "c diagnostic duplicate header and unterminated final clause"]
-    text_builder_append_line of [builder, f"p cnf {nvars} {declared}"]
-    text_builder_append_line of [builder, f"p cnf {nvars} {declared}"]
-    for i in range of declared:
-        local v is (i % nvars) + 1
-        if i + 1 < declared:
-            text_builder_append_line of [builder, f"{v} 0"]
-        else:
-            text_builder_append of [builder, f"{v} "]
-    return text_builder_to_string of builder
-
-define diagnostic_pressure_cases(size) as:
-    if size < 1:
-        size is 1
-    local cases is []
-    append of [cases, {
-        "name": f"bad-token-burst-{size}",
-        "text": diagnostic_bad_token_text of size
-    }]
-    append of [cases, {
-        "name": f"count-bound-{size}",
-        "text": diagnostic_count_bound_text of size
-    }]
-    append of [cases, {
-        "name": f"header-unterminated-{size}",
-        "text": diagnostic_header_unterminated_text of size
-    }]
-    return cases
-
-define diagnostic_error_summary(parsed) as:
-    local error_chars is 0
-    local checksum is 0
-    local pos is 1
-    for err in parsed.errors:
-        error_chars += len of err
-        checksum += (len of err) * pos
-        pos += 1
-    return {
-        "errors": parsed.error_count,
-        "error_chars": error_chars,
-        "checksum": checksum
-    }
+# ---- The four solvers on the same formulas ----
 
 define run_benchmarks(size) as:
-    local cases is benchmark_cases of size
-    for c in cases:
-        local t0 is monotonic_ns of null
-        local result is solve_cnf of [c.nvars, c.clauses]
-        local t1 is monotonic_ns of null
-        local ms is (t1 - t0) / 1000000
-        print of f"bench scan {c.name}: status={result.status} vars={c.nvars} clauses={len of c.clauses} decisions={result.decisions} propagations={result.propagations} conflicts={result.conflicts} ms={ms}"
-
-        local wt0 is monotonic_ns of null
-        local watched is solve_cnf_watched of [c.nvars, c.clauses]
-        local wt1 is monotonic_ns of null
-        local wms is (wt1 - wt0) / 1000000
-        print of f"bench watched {c.name}: status={watched.status} vars={c.nvars} clauses={len of c.clauses} decisions={watched.decisions} propagations={watched.propagations} conflicts={watched.conflicts} ms={wms}"
-
-        local pt0 is monotonic_ns of null
-        local persistent is solve_cnf_persistent of [c.nvars, c.clauses]
-        local pt1 is monotonic_ns of null
-        local pms is (pt1 - pt0) / 1000000
-        print of f"bench persistent {c.name}: status={persistent.status} vars={c.nvars} clauses={len of c.clauses} decisions={persistent.decisions} propagations={persistent.propagations} conflicts={persistent.conflicts} ms={pms}"
-
-        local ct0 is monotonic_ns of null
-        local cdcl is solve_cnf_cdcl of [c.nvars, c.clauses]
-        local ct1 is monotonic_ns of null
-        local cms is (ct1 - ct0) / 1000000
-        print of f"bench cdcl {c.name}: status={cdcl.status} vars={c.nvars} clauses={len of c.clauses} decisions={cdcl.decisions} propagations={cdcl.propagations} conflicts={cdcl.conflicts} learnts={cdcl.learnts} backjumps={cdcl.backjumps} resolutions={cdcl.resolutions} bumps={cdcl.activity_bumps} decays={cdcl.activity_decays} heap_pops={cdcl.order_pops} heap_inserts={cdcl.order_inserts} heap_skips={cdcl.order_skips} clause_allocs={cdcl.clause_allocs} learnt_allocs={cdcl.learnt_allocs} learnt_lits={cdcl.learnt_literals} store_copies={cdcl.store_clause_copies} store_copy_lits={cdcl.store_clause_copy_lits} analysis_rebuilds={cdcl.analysis_rebuilds} analysis_rebuild_lits={cdcl.analysis_rebuild_lits} analysis_store_scans={cdcl.analysis_store_scans} analysis_store_lits={cdcl.analysis_store_lits} analysis_native_learnts={cdcl.analysis_native_learnts} clause_bumps={cdcl.clause_activity_bumps} clause_decays={cdcl.clause_activity_decays} reduce_runs={cdcl.reduce_runs} reduce_scans={cdcl.reduce_scans} learnt_deleted={cdcl.learnt_deleted} locked_kept={cdcl.learnt_kept_locked} deleted_watch_skips={cdcl.deleted_watch_skips} active_learnts={cdcl.active_learnts} compact_runs={cdcl.compact_runs} compact_removed={cdcl.compact_removed} compact_kept={cdcl.compact_kept} compact_clause_copies={cdcl.compact_clause_copies} compact_clause_lits={cdcl.compact_clause_lits} watch_rebuilds={cdcl.watch_rebuilds} compact_replays={cdcl.compact_replays} restarts={cdcl.restarts} restart_cancels={cdcl.restart_cancels} restart_budget={cdcl.restart_budget} phase_saves={cdcl.phase_saves} phase_flips={cdcl.phase_flips} phase_pos={cdcl.phase_pos_decisions} phase_neg={cdcl.phase_neg_decisions} int_vector_state={cdcl.int_vector_state} minimize_checks={cdcl.minimize_checks} minimize_removed={cdcl.minimize_removed} minimize_steps={cdcl.minimize_steps} lbd_kept_glue={cdcl.lbd_kept_glue} lbd_improved={cdcl.lbd_improved} ms={cms}"
+    local cases is [
+        chain_case of [20 * size, 0],
+        chain_case of [20 * size, 1],
+        pigeonhole_case of [size + 2, size + 1],
+        xor_triangle_case of (size + 2)
+    ]
+    for formula in cases:
+        local started is monotonic_ns of null
+        _bench_report of ["scan", formula, solve_cnf of [formula.nvars, formula.clauses], started]
+        started is monotonic_ns of null
+        _bench_report of ["watched", formula, solve_cnf_watched of [formula.nvars, formula.clauses], started]
+        started is monotonic_ns of null
+        _bench_report of ["persistent", formula, solve_cnf_persistent of [formula.nvars, formula.clauses], started]
+        _bench_solve of ["cdcl", formula]
     return len of cases
 
-define run_restart_benchmarks(size) as:
-    local cases is benchmark_cases of size
-    for c in cases:
-        local gt0 is monotonic_ns of null
-        local geometric is solve_cnf_cdcl_with_options of [c.nvars, c.clauses, {"restart_policy": "geometric", "restart_first": 3, "restart_growth": 2}]
-        local gt1 is monotonic_ns of null
-        local gms is (gt1 - gt0) / 1000000
+# ---- Search policies ----
 
-        local lt0 is monotonic_ns of null
-        local luby is solve_cnf_cdcl_with_options of [c.nvars, c.clauses, {"restart_policy": "luby", "restart_first": 3}]
-        local lt1 is monotonic_ns of null
-        local lms is (lt1 - lt0) / 1000000
+define _bench_policies() as:
+    return [
+        {"name": "default", "options": {}},
+        {"name": "luby", "options": {"restart_policy": "luby"}},
+        {"name": "geometric", "options": {"restart_policy": "geometric"}},
+        {"name": "no-restarts", "options": {"restart_policy": "none"}},
+        {"name": "positive", "options": {"phase_policy": "positive"}},
+        {"name": "negative", "options": {"phase_policy": "negative"}},
+        {"name": "keep-learnts", "options": {"reduce_policy": "none"}}
+    ]
 
-        assert of [geometric.status == luby.status, f"restart status mismatch {c.name}"]
-        if geometric.status == "SAT":
-            assert of [model_satisfies of [c.nvars, c.clauses, geometric.model], f"geometric restart model mismatch {c.name}"]
-            assert of [model_satisfies of [c.nvars, c.clauses, luby.model], f"luby restart model mismatch {c.name}"]
-
-        print of f"restart geometric {c.name}: status={geometric.status} vars={c.nvars} clauses={len of c.clauses} decisions={geometric.decisions} propagations={geometric.propagations} conflicts={geometric.conflicts} learnts={geometric.learnts} restarts={geometric.restarts} restart_budget={geometric.restart_budget} restart_index={geometric.restart_index} restart_cancels={geometric.restart_cancels} compact_runs={geometric.compact_runs} ms={gms}"
-        print of f"restart luby {c.name}: status={luby.status} vars={c.nvars} clauses={len of c.clauses} decisions={luby.decisions} propagations={luby.propagations} conflicts={luby.conflicts} learnts={luby.learnts} restarts={luby.restarts} restart_budget={luby.restart_budget} restart_index={luby.restart_index} restart_cancels={luby.restart_cancels} compact_runs={luby.compact_runs} ms={lms}"
+define run_policy_benchmarks(size) as:
+    local cases is [
+        pigeonhole_case of [size + 5, size + 4],
+        tseitin_torus_case of [3, size + 2, 1],
+        tseitin_torus_case of [3, size + 2, 0],
+        _bench_random of [60 * size, 255 * size, 7],
+        _bench_random of [60 * size, 255 * size, 8]
+    ]
+    for formula in cases:
+        for policy in _bench_policies of null:
+            # the first answer is what the other policies must find
+            formula.expected is (_bench_solve of [f"policy {policy.name}", formula, policy.options]).status
     return len of cases
 
-define run_phase_benchmarks(size) as:
-    local cases is benchmark_cases of size
-    for c in cases:
-        local st0 is monotonic_ns of null
-        local saved is solve_cnf_cdcl_with_options of [c.nvars, c.clauses, {"phase_policy": "saved"}]
-        local st1 is monotonic_ns of null
-        local sms is (st1 - st0) / 1000000
-
-        local pt0 is monotonic_ns of null
-        local positive is solve_cnf_cdcl_with_options of [c.nvars, c.clauses, {"phase_policy": "positive"}]
-        local pt1 is monotonic_ns of null
-        local pms is (pt1 - pt0) / 1000000
-
-        local nt0 is monotonic_ns of null
-        local fixed_neg is solve_cnf_cdcl_with_options of [c.nvars, c.clauses, {"phase_policy": "negative"}]
-        local nt1 is monotonic_ns of null
-        local nms is (nt1 - nt0) / 1000000
-
-        assert of [saved.status == positive.status, f"phase positive status mismatch {c.name}"]
-        assert of [saved.status == fixed_neg.status, f"phase negative status mismatch {c.name}"]
-        if saved.status == "SAT":
-            assert of [model_satisfies of [c.nvars, c.clauses, saved.model], f"saved phase model mismatch {c.name}"]
-            assert of [model_satisfies of [c.nvars, c.clauses, positive.model], f"positive phase model mismatch {c.name}"]
-            assert of [model_satisfies of [c.nvars, c.clauses, fixed_neg.model], f"negative phase model mismatch {c.name}"]
-
-        print of f"phase saved {c.name}: status={saved.status} vars={c.nvars} clauses={len of c.clauses} decisions={saved.decisions} propagations={saved.propagations} conflicts={saved.conflicts} learnts={saved.learnts} restarts={saved.restarts} phase_saves={saved.phase_saves} phase_flips={saved.phase_flips} phase_pos={saved.phase_pos_decisions} phase_neg={saved.phase_neg_decisions} ms={sms}"
-        print of f"phase positive {c.name}: status={positive.status} vars={c.nvars} clauses={len of c.clauses} decisions={positive.decisions} propagations={positive.propagations} conflicts={positive.conflicts} learnts={positive.learnts} restarts={positive.restarts} phase_saves={positive.phase_saves} phase_flips={positive.phase_flips} phase_pos={positive.phase_pos_decisions} phase_neg={positive.phase_neg_decisions} ms={pms}"
-        print of f"phase negative {c.name}: status={fixed_neg.status} vars={c.nvars} clauses={len of c.clauses} decisions={fixed_neg.decisions} propagations={fixed_neg.propagations} conflicts={fixed_neg.conflicts} learnts={fixed_neg.learnts} restarts={fixed_neg.restarts} phase_saves={fixed_neg.phase_saves} phase_flips={fixed_neg.phase_flips} phase_pos={fixed_neg.phase_pos_decisions} phase_neg={fixed_neg.phase_neg_decisions} ms={nms}"
-    return len of cases
-
-define run_heuristic_benchmarks(size) as:
-    local heuristic_cases_to_run is heuristic_pressure_cases of size
-    local heuristic_policies_to_run is heuristic_policy_options of null
-    for heuristic_case in heuristic_cases_to_run:
-        local heuristic_expected_status is ""
-        local heuristic_min_decisions is -1
-        local heuristic_max_decisions is 0
-        local heuristic_min_conflicts is -1
-        local heuristic_max_conflicts is 0
-        local heuristic_max_restarts is 0
-        local heuristic_max_compacts is 0
-
-        for heuristic_policy in heuristic_policies_to_run:
-            local heuristic_options is {
-                "restart_policy": heuristic_policy.restart_policy,
-                "restart_first": heuristic_policy.restart_first,
-                "restart_growth": heuristic_policy.restart_growth,
-                "phase_policy": heuristic_policy.phase_policy
-            }
-
-            local ht0 is monotonic_ns of null
-            local heuristic_result is solve_cnf_cdcl_with_options of [heuristic_case.nvars, heuristic_case.clauses, heuristic_options]
-            local ht1 is monotonic_ns of null
-            local hms is (ht1 - ht0) / 1000000
-
-            if heuristic_expected_status == "":
-                heuristic_expected_status is heuristic_result.status
-            else:
-                assert of [heuristic_result.status == heuristic_expected_status, f"heuristic status mismatch {heuristic_case.name} {heuristic_policy.name}"]
-
-            if heuristic_result.status == "SAT":
-                assert of [model_satisfies of [heuristic_case.nvars, heuristic_case.clauses, heuristic_result.model], f"heuristic model mismatch {heuristic_case.name} {heuristic_policy.name}"]
-
-            if heuristic_min_decisions < 0 or heuristic_result.decisions < heuristic_min_decisions:
-                heuristic_min_decisions is heuristic_result.decisions
-            if heuristic_result.decisions > heuristic_max_decisions:
-                heuristic_max_decisions is heuristic_result.decisions
-            if heuristic_min_conflicts < 0 or heuristic_result.conflicts < heuristic_min_conflicts:
-                heuristic_min_conflicts is heuristic_result.conflicts
-            if heuristic_result.conflicts > heuristic_max_conflicts:
-                heuristic_max_conflicts is heuristic_result.conflicts
-            if heuristic_result.restarts > heuristic_max_restarts:
-                heuristic_max_restarts is heuristic_result.restarts
-            if heuristic_result.compact_runs > heuristic_max_compacts:
-                heuristic_max_compacts is heuristic_result.compact_runs
-
-            print of f"heuristic {heuristic_policy.name} {heuristic_case.name}: status={heuristic_result.status} vars={heuristic_case.nvars} clauses={len of heuristic_case.clauses} decisions={heuristic_result.decisions} propagations={heuristic_result.propagations} conflicts={heuristic_result.conflicts} learnts={heuristic_result.learnts} restarts={heuristic_result.restarts} restart_budget={heuristic_result.restart_budget} restart_index={heuristic_result.restart_index} phase_saves={heuristic_result.phase_saves} phase_flips={heuristic_result.phase_flips} phase_pos={heuristic_result.phase_pos_decisions} phase_neg={heuristic_result.phase_neg_decisions} heap_pops={heuristic_result.order_pops} heap_inserts={heuristic_result.order_inserts} store_copies={heuristic_result.store_clause_copies} analysis_rebuild_lits={heuristic_result.analysis_rebuild_lits} analysis_store_lits={heuristic_result.analysis_store_lits} analysis_native_learnts={heuristic_result.analysis_native_learnts} compact_runs={heuristic_result.compact_runs} compact_removed={heuristic_result.compact_removed} compact_clause_lits={heuristic_result.compact_clause_lits} ms={hms}"
-
-        print of f"heuristic summary {heuristic_case.name}: policies={len of heuristic_policies_to_run} status={heuristic_expected_status} min_decisions={heuristic_min_decisions} max_decisions={heuristic_max_decisions} min_conflicts={heuristic_min_conflicts} max_conflicts={heuristic_max_conflicts} max_restarts={heuristic_max_restarts} max_compact_runs={heuristic_max_compacts}"
-    return len of heuristic_cases_to_run
-
-define run_copy_benchmarks(size) as:
-    local copy_cases_to_run is copy_pressure_cases of size
-    local copy_policies_to_run is copy_pressure_policies of null
-    for copy_case in copy_cases_to_run:
-        local copy_max_conflicts is 0
-        local copy_max_store_lits is 0
-        local copy_max_analysis_store_lits is 0
-        local copy_max_compact_lits is 0
-        local copy_max_compacts is 0
-        local copy_max_deferred is 0
-        local copy_max_pending_deleted is 0
-        local copy_deferred_compact_lits is 0
-        local copy_deferred_watch_rebuilds is 0
-        local copy_deferred_pending_deleted is 0
-        local copy_deferred_compact_replays is 0
-        local copy_lazy_compact_lits is 0
-        local copy_lazy_watch_rebuilds is 0
-        local copy_lazy_pending_deleted is 0
-        local copy_lazy_compact_replays is 0
-        local copy_policy_runs is 0
-
-        for copy_policy in copy_policies_to_run:
-            local copy_options is {
-                "restart_policy": copy_policy.restart_policy,
-                "restart_first": copy_policy.restart_first,
-                "restart_growth": copy_policy.restart_growth,
-                "phase_policy": copy_policy.phase_policy
-            }
-            if (has_key of [copy_policy, "compact_policy"]):
-                copy_options.compact_policy is copy_policy.compact_policy
-
-            local copy_t0 is monotonic_ns of null
-            local copy_result is solve_cnf_cdcl_with_options of [copy_case.nvars, copy_case.clauses, copy_options]
-            local copy_t1 is monotonic_ns of null
-            local copy_ms is (copy_t1 - copy_t0) / 1000000
-
-            assert of [copy_result.status == copy_case.expected, f"copy pressure status mismatch {copy_case.name} {copy_policy.name}"]
-            if copy_result.status == "SAT":
-                assert of [model_satisfies of [copy_case.nvars, copy_case.clauses, copy_result.model], f"copy pressure model mismatch {copy_case.name} {copy_policy.name}"]
-            else:
-                assert of [copy_result.conflicts > 0, f"copy pressure no conflicts {copy_case.name} {copy_policy.name}"]
-                assert of [copy_result.analysis_rebuild_lits == 0, f"copy pressure still rebuilt analysis lists {copy_case.name} {copy_policy.name}"]
-                assert of [copy_result.analysis_store_lits > 0, f"copy pressure no native analysis scan {copy_case.name} {copy_policy.name}"]
-                assert of [copy_result.analysis_native_learnts > 0, f"copy pressure no native learnts {copy_case.name} {copy_policy.name}"]
-
-            if copy_result.conflicts > copy_max_conflicts:
-                copy_max_conflicts is copy_result.conflicts
-            if copy_result.store_clause_copy_lits > copy_max_store_lits:
-                copy_max_store_lits is copy_result.store_clause_copy_lits
-            if copy_result.analysis_store_lits > copy_max_analysis_store_lits:
-                copy_max_analysis_store_lits is copy_result.analysis_store_lits
-            if copy_result.compact_clause_lits > copy_max_compact_lits:
-                copy_max_compact_lits is copy_result.compact_clause_lits
-            if copy_result.compact_runs > copy_max_compacts:
-                copy_max_compacts is copy_result.compact_runs
-            if copy_result.compact_deferred > copy_max_deferred:
-                copy_max_deferred is copy_result.compact_deferred
-            if copy_result.compact_pending_deleted > copy_max_pending_deleted:
-                copy_max_pending_deleted is copy_result.compact_pending_deleted
-            if copy_result.compact_policy == "lazy":
-                if copy_result.compact_clause_lits > copy_lazy_compact_lits:
-                    copy_lazy_compact_lits is copy_result.compact_clause_lits
-                if copy_result.watch_rebuilds > copy_lazy_watch_rebuilds:
-                    copy_lazy_watch_rebuilds is copy_result.watch_rebuilds
-                if copy_result.compact_pending_deleted > copy_lazy_pending_deleted:
-                    copy_lazy_pending_deleted is copy_result.compact_pending_deleted
-                if copy_result.compact_replays > copy_lazy_compact_replays:
-                    copy_lazy_compact_replays is copy_result.compact_replays
-            else:
-                if copy_result.compact_clause_lits > copy_deferred_compact_lits:
-                    copy_deferred_compact_lits is copy_result.compact_clause_lits
-                if copy_result.watch_rebuilds > copy_deferred_watch_rebuilds:
-                    copy_deferred_watch_rebuilds is copy_result.watch_rebuilds
-                if copy_result.compact_pending_deleted > copy_deferred_pending_deleted:
-                    copy_deferred_pending_deleted is copy_result.compact_pending_deleted
-                if copy_result.compact_replays > copy_deferred_compact_replays:
-                    copy_deferred_compact_replays is copy_result.compact_replays
-            copy_policy_runs += 1
-
-            print of f"copy pressure {copy_policy.name} {copy_case.name}: status={copy_result.status} vars={copy_case.nvars} clauses={len of copy_case.clauses} decisions={copy_result.decisions} propagations={copy_result.propagations} conflicts={copy_result.conflicts} learnts={copy_result.learnts} resolutions={copy_result.resolutions} restarts={copy_result.restarts} restart_budget={copy_result.restart_budget} phase_saves={copy_result.phase_saves} phase_flips={copy_result.phase_flips} store_copies={copy_result.store_clause_copies} store_copy_lits={copy_result.store_clause_copy_lits} analysis_rebuilds={copy_result.analysis_rebuilds} analysis_rebuild_lits={copy_result.analysis_rebuild_lits} analysis_store_scans={copy_result.analysis_store_scans} analysis_store_lits={copy_result.analysis_store_lits} analysis_native_learnts={copy_result.analysis_native_learnts} compact_policy={copy_result.compact_policy} compact_checks={copy_result.compact_checks} compact_deferred={copy_result.compact_deferred} pending_deleted={copy_result.compact_pending_deleted} compact_runs={copy_result.compact_runs} compact_removed={copy_result.compact_removed} compact_clause_copies={copy_result.compact_clause_copies} compact_clause_lits={copy_result.compact_clause_lits} watch_rebuilds={copy_result.watch_rebuilds} compact_replays={copy_result.compact_replays} active_learnts={copy_result.active_learnts} int_vector_state={copy_result.int_vector_state} ms={copy_ms}"
-
-        print of f"copy summary {copy_case.name}: policies={copy_policy_runs} expected={copy_case.expected} max_conflicts={copy_max_conflicts} max_store_copy_lits={copy_max_store_lits} max_analysis_store_lits={copy_max_analysis_store_lits} max_compact_clause_lits={copy_max_compact_lits} max_compact_runs={copy_max_compacts} max_compact_deferred={copy_max_deferred} max_pending_deleted={copy_max_pending_deleted}"
-        print of f"copy delta {copy_case.name}: deferred_compact_lits={copy_deferred_compact_lits} lazy_compact_lits={copy_lazy_compact_lits} delta_compact_lits={copy_lazy_compact_lits - copy_deferred_compact_lits} deferred_watch_rebuilds={copy_deferred_watch_rebuilds} lazy_watch_rebuilds={copy_lazy_watch_rebuilds} delta_watch_rebuilds={copy_lazy_watch_rebuilds - copy_deferred_watch_rebuilds} deferred_pending_deleted={copy_deferred_pending_deleted} lazy_pending_deleted={copy_lazy_pending_deleted} delta_pending_deleted={copy_lazy_pending_deleted - copy_deferred_pending_deleted} deferred_compact_replays={copy_deferred_compact_replays} lazy_compact_replays={copy_lazy_compact_replays} delta_compact_replays={copy_lazy_compact_replays - copy_deferred_compact_replays}"
-    return len of copy_cases_to_run
-
-define storage_pressure_cases(size) as:
-    if size < 1:
-        size is 1
-    local cases is []
-    append of [cases, wide_clause_case of [40 * size, 12, 20 * size]]
-    append of [cases, pigeonhole_case of [size + 3, size + 2]]
-    append of [cases, grid_implication_case of [size + 5, size + 5, 1]]
-    append of [cases, chain_case of [80 * size, 1]]
-    return cases
-
-define flat_clause_arena(clauses) as:
-    return clause_store_from_clauses of clauses
-
-define clause_checksum_value(lit, pos) as:
-    return ((lit_encode of lit) + 1) * pos
-
-define clause_list_summary(clauses) as:
-    local lit_count is 0
-    local checksum is 0
-    local pos is 1
-    for clause in clauses:
-        for lit in clause:
-            lit_count += 1
-            checksum += clause_checksum_value of [lit, pos]
-            pos += 1
-    return {
-        "lits": lit_count,
-        "checksum": checksum
-    }
-
-define flat_clause_summary(arena) as:
-    local checksum is 0
-    local pos is 1
-    for lit in arena.lits:
-        checksum += clause_checksum_value of [lit, pos]
-        pos += 1
-    return {
-        "lits": len of arena.lits,
-        "checksum": checksum
-    }
-
-define clause_store_adapter_summary(store) as:
-    local lit_count is 0
-    local checksum is 0
-    local pos is 1
-    for ci in range of (clause_store_len of store):
-        for li in range of (clause_store_size of [store, ci]):
-            local lit is clause_store_lit of [store, ci, li]
-            lit_count += 1
-            checksum += clause_checksum_value of [lit, pos]
-            pos += 1
-    return {
-        "lits": lit_count,
-        "checksum": checksum
-    }
-
-define clause_store_inline_summary(store) as:
-    local lit_count is 0
-    local checksum is 0
-    local pos is 1
-    for ci in range of (len of store.offsets):
-        local start is store.offsets[ci]
-        local size is store.sizes[ci]
-        for li in range of size:
-            local lit is store.lits[start + li]
-            lit_count += 1
-            checksum += clause_checksum_value of [lit, pos]
-            pos += 1
-    return {
-        "lits": lit_count,
-        "checksum": checksum
-    }
-
-define flat_clause_at(arena, ci) as:
-    local out is []
-    local start is arena.offsets[ci]
-    local size is arena.sizes[ci]
-    for i in range of size:
-        append of [out, arena.lits[start + i]]
-    return out
-
-define reconstruct_flat_clauses(arena) as:
-    local out is []
-    for ci in range of (len of arena.offsets):
-        append of [out, flat_clause_at of [arena, ci]]
-    return out
-
-define assert_clauses_match(label, left, right) as:
-    assert of [(len of left) == (len of right), f"{label}: clause count mismatch"]
-    for ci in range of (len of left):
-        local lc is left[ci]
-        local rc is right[ci]
-        assert of [(len of lc) == (len of rc), f"{label}: clause length mismatch"]
-        for li in range of (len of lc):
-            assert of [lc[li] == rc[li], f"{label}: literal mismatch"]
-    return 1
-
-define flat_watch_seed_summary(nvars, arena) as:
-    local watches is make_watch_table of nvars
-    local links is 0
-    for ci in range of (len of arena.offsets):
-        local start is arena.offsets[ci]
-        local size is arena.sizes[ci]
-        if size > 1:
-            watch_add of [watches, arena.lits[start], ci]
-            watch_add of [watches, arena.lits[start + 1], ci]
-            links += 2
-
-    local occupied is 0
-    local max_bucket is 0
-    for bucket in watches:
-        local bucket_size is len of bucket
-        if bucket_size > 0:
-            occupied += 1
-        if bucket_size > max_bucket:
-            max_bucket is bucket_size
-    return {
-        "links": links,
-        "occupied": occupied,
-        "max_bucket": max_bucket
-    }
-
-define clause_store_inline_seed_watches(nvars, store) as:
-    local watches is make_watch_table of nvars
-    local watch_a is []
-    local watch_b is []
-    local links is 0
-    for ci in range of (len of store.offsets):
-        local start is store.offsets[ci]
-        local size is store.sizes[ci]
-        if size == 0:
-            append of [watch_a, 0]
-            append of [watch_b, 0]
-        elif size == 1:
-            append of [watch_a, 0]
-            append of [watch_b, 0]
-        else:
-            append of [watch_a, 0]
-            append of [watch_b, 1]
-            watch_add of [watches, store.lits[start], ci]
-            watch_add of [watches, store.lits[start + 1], ci]
-            links += 2
-
-    local summary is watch_table_summary of watches
-    return {
-        "watches": watches,
-        "watch_a": watch_a,
-        "watch_b": watch_b,
-        "links": links,
-        "occupied": summary.occupied,
-        "max_bucket": summary.max_bucket
-    }
-
-define storage_delete_mask(count) as:
-    local mask is []
-    local removed is 0
-    for ci in range of count:
-        local drop is 0
-        if ci > 0 and (ci % 3) == 1:
-            drop is 1
-        append of [mask, drop]
-        if drop != 0:
-            removed += 1
-    return {
-        "mask": mask,
-        "removed": removed
-    }
-
-define compact_list_clauses_by_mask(clauses, delete_mask) as:
-    local kept_clauses is []
-    local mapping is []
-    local removed is 0
-    for ci in range of (len of clauses):
-        if delete_mask[ci] == 0:
-            append of [mapping, len of kept_clauses]
-            append of [kept_clauses, clauses[ci]]
-        else:
-            append of [mapping, -1]
-            removed += 1
-    return {
-        "clauses": kept_clauses,
-        "mapping": mapping,
-        "removed": removed,
-        "kept": len of kept_clauses
-    }
-
-define compact_flat_clause_arena(arena, delete_mask) as:
-    local compact_offsets is []
-    local compact_sizes is []
-    local compact_lits is []
-    local mapping is []
-    local removed is 0
-    for ci in range of (len of arena.offsets):
-        if delete_mask[ci] == 0:
-            append of [mapping, len of compact_offsets]
-            local start is arena.offsets[ci]
-            local size is arena.sizes[ci]
-            append of [compact_offsets, len of compact_lits]
-            append of [compact_sizes, size]
-            for i in range of size:
-                append of [compact_lits, arena.lits[start + i]]
-        else:
-            append of [mapping, -1]
-            removed += 1
-    return {
-        "offsets": compact_offsets,
-        "sizes": compact_sizes,
-        "lits": compact_lits,
-        "mapping": mapping,
-        "removed": removed,
-        "kept": len of compact_offsets
-    }
-
-define storage_reason_refs(count) as:
-    local refs is []
-    for i in range of count:
-        local ref is i
-        if (i % 5) == 0:
-            ref is -1
-        append of [refs, ref]
-    return refs
-
-define remap_reason_refs(mapping, refs) as:
-    local out is []
-    for ref in refs:
-        append of [out, remap_clause_ref of [mapping, ref]]
-    return out
-
-define ref_list_summary(refs) as:
-    local active is 0
-    local checksum is 0
-    local pos is 1
-    for ref in refs:
-        if ref >= 0:
-            active += 1
-            checksum += (ref + 1) * pos
-        pos += 1
-    return {
-        "active": active,
-        "checksum": checksum
-    }
-
-define run_storage_benchmarks(size) as:
-    local cases is storage_pressure_cases of size
-    for c in cases:
-        local list_t0 is monotonic_ns of null
-        local list_summary is clause_list_summary of c.clauses
-        local list_t1 is monotonic_ns of null
-        local list_ms is (list_t1 - list_t0) / 1000000
-
-        local build_t0 is monotonic_ns of null
-        local arena is flat_clause_arena of c.clauses
-        local build_t1 is monotonic_ns of null
-        local build_ms is (build_t1 - build_t0) / 1000000
-
-        local flat_t0 is monotonic_ns of null
-        local flat_summary is flat_clause_summary of arena
-        local flat_t1 is monotonic_ns of null
-        local flat_ms is (flat_t1 - flat_t0) / 1000000
-
-        local adapter_t0 is monotonic_ns of null
-        local adapter_summary is clause_store_adapter_summary of arena
-        local adapter_t1 is monotonic_ns of null
-        local adapter_ms is (adapter_t1 - adapter_t0) / 1000000
-
-        local inline_t0 is monotonic_ns of null
-        local inline_summary is clause_store_inline_summary of arena
-        local inline_t1 is monotonic_ns of null
-        local inline_ms is (inline_t1 - inline_t0) / 1000000
-
-        local watch_t0 is monotonic_ns of null
-        local watch_summary is flat_watch_seed_summary of [c.nvars, arena]
-        local watch_t1 is monotonic_ns of null
-        local watch_ms is (watch_t1 - watch_t0) / 1000000
-
-        local adapter_watch_t0 is monotonic_ns of null
-        local adapter_watch is clause_store_seed_watches of [c.nvars, arena]
-        local adapter_watch_t1 is monotonic_ns of null
-        local adapter_watch_ms is (adapter_watch_t1 - adapter_watch_t0) / 1000000
-
-        local inline_watch_t0 is monotonic_ns of null
-        local inline_watch is clause_store_inline_seed_watches of [c.nvars, arena]
-        local inline_watch_t1 is monotonic_ns of null
-        local inline_watch_ms is (inline_watch_t1 - inline_watch_t0) / 1000000
-
-        local rebuild_t0 is monotonic_ns of null
-        local rebuilt is reconstruct_flat_clauses of arena
-        local rebuild_t1 is monotonic_ns of null
-        local rebuild_ms is (rebuild_t1 - rebuild_t0) / 1000000
-
-        assert of [list_summary.lits == flat_summary.lits, f"storage lit count mismatch {c.name}"]
-        assert of [list_summary.checksum == flat_summary.checksum, f"storage checksum mismatch {c.name}"]
-        assert of [list_summary.lits == adapter_summary.lits, f"storage adapter lit count mismatch {c.name}"]
-        assert of [list_summary.checksum == adapter_summary.checksum, f"storage adapter checksum mismatch {c.name}"]
-        assert of [list_summary.lits == inline_summary.lits, f"storage inline adapter lit count mismatch {c.name}"]
-        assert of [list_summary.checksum == inline_summary.checksum, f"storage inline adapter checksum mismatch {c.name}"]
-        assert of [adapter_watch.links == inline_watch.links, f"storage inline adapter watch links mismatch {c.name}"]
-        assert of [adapter_watch.occupied == inline_watch.occupied, f"storage inline adapter watch buckets mismatch {c.name}"]
-        assert of [adapter_watch.max_bucket == inline_watch.max_bucket, f"storage inline adapter watch max mismatch {c.name}"]
-        assert_clauses_match of [f"storage rebuild {c.name}", c.clauses, rebuilt]
-        print of f"storage arena {c.name}: vars={c.nvars} clauses={len of c.clauses} lits={list_summary.lits} flat_lits={len of arena.lits} offsets={len of arena.offsets} list_scan_ms={list_ms} build_ms={build_ms} flat_scan_ms={flat_ms} watch_seed_ms={watch_ms} reconstruct_ms={rebuild_ms} watch_links={watch_summary.links} watch_buckets={watch_summary.occupied} max_watch_bucket={watch_summary.max_bucket} checksum={flat_summary.checksum}"
-        print of f"storage adapter {c.name}: clauses={clause_store_len of arena} lits={adapter_summary.lits} adapter_scan_ms={adapter_ms} adapter_watch_seed_ms={adapter_watch_ms} watch_links={adapter_watch.links} watch_a={len of adapter_watch.watch_a} watch_b={len of adapter_watch.watch_b} watch_buckets={adapter_watch.occupied} max_watch_bucket={adapter_watch.max_bucket} checksum={adapter_summary.checksum}"
-        print of f"storage adapter inline {c.name}: clauses={len of arena.offsets} lits={inline_summary.lits} inline_scan_ms={inline_ms} inline_watch_seed_ms={inline_watch_ms} watch_links={inline_watch.links} watch_a={len of inline_watch.watch_a} watch_b={len of inline_watch.watch_b} watch_buckets={inline_watch.occupied} max_watch_bucket={inline_watch.max_bucket} checksum={inline_summary.checksum}"
-
-        local delete_plan is storage_delete_mask of (len of c.clauses)
-
-        local list_compact_t0 is monotonic_ns of null
-        local compact_list is compact_list_clauses_by_mask of [c.clauses, delete_plan.mask]
-        local list_compact_t1 is monotonic_ns of null
-        local list_compact_ms is (list_compact_t1 - list_compact_t0) / 1000000
-
-        local flat_compact_t0 is monotonic_ns of null
-        local compact_arena is compact_flat_clause_arena of [arena, delete_plan.mask]
-        local flat_compact_t1 is monotonic_ns of null
-        local flat_compact_ms is (flat_compact_t1 - flat_compact_t0) / 1000000
-
-        local adapter_compact_t0 is monotonic_ns of null
-        local adapter_compact is clause_store_compact_by_mask of [arena, delete_plan.mask]
-        local adapter_compact_t1 is monotonic_ns of null
-        local adapter_compact_ms is (adapter_compact_t1 - adapter_compact_t0) / 1000000
-
-        local refs is storage_reason_refs of (len of c.clauses)
-        local remap_t0 is monotonic_ns of null
-        local remapped_refs is remap_reason_refs of [compact_arena.mapping, refs]
-        local remap_t1 is monotonic_ns of null
-        local remap_ms is (remap_t1 - remap_t0) / 1000000
-        local remap_summary is ref_list_summary of remapped_refs
-
-        local compact_flat_summary is flat_clause_summary of compact_arena
-        local compact_adapter_summary is clause_store_adapter_summary of adapter_compact
-        local compact_rebuilt is reconstruct_flat_clauses of compact_arena
-        local adapter_compact_rebuilt is clause_store_reconstruct of adapter_compact
-        assert of [compact_list.removed == compact_arena.removed, f"storage compact removed mismatch {c.name}"]
-        assert of [compact_list.kept == compact_arena.kept, f"storage compact kept mismatch {c.name}"]
-        assert of [compact_list.removed == adapter_compact.removed, f"storage adapter compact removed mismatch {c.name}"]
-        assert of [compact_list.kept == adapter_compact.kept, f"storage adapter compact kept mismatch {c.name}"]
-        assert of [compact_list.removed == delete_plan.removed, f"storage delete mask mismatch {c.name}"]
-        assert of [(len of compact_list.mapping) == (len of compact_arena.mapping), f"storage compact mapping mismatch {c.name}"]
-        assert of [(len of compact_list.mapping) == (len of adapter_compact.mapping), f"storage adapter compact mapping mismatch {c.name}"]
-        for mi in range of (len of compact_list.mapping):
-            assert of [compact_list.mapping[mi] == compact_arena.mapping[mi], f"storage compact mapping value mismatch {c.name}"]
-            assert of [compact_list.mapping[mi] == adapter_compact.mapping[mi], f"storage adapter compact mapping value mismatch {c.name}"]
-        assert_clauses_match of [f"storage compact rebuild {c.name}", compact_list.clauses, compact_rebuilt]
-        assert_clauses_match of [f"storage adapter compact rebuild {c.name}", compact_list.clauses, adapter_compact_rebuilt]
-        print of f"storage compact {c.name}: clauses={len of c.clauses} removed={compact_arena.removed} kept={compact_arena.kept} kept_lits={compact_flat_summary.lits} list_compact_ms={list_compact_ms} flat_compact_ms={flat_compact_ms} remap_ms={remap_ms} remap_active={remap_summary.active} remap_checksum={remap_summary.checksum} compact_checksum={compact_flat_summary.checksum}"
-        print of f"storage adapter compact {c.name}: removed={adapter_compact.removed} kept={adapter_compact.kept} kept_lits={compact_adapter_summary.lits} adapter_compact_ms={adapter_compact_ms} compact_checksum={compact_adapter_summary.checksum}"
-        print of f"storage overhead {c.name}: clauses={len of c.clauses} lits={list_summary.lits} kept_lits={compact_flat_summary.lits} adapter_scan_overhead_ms={adapter_ms - flat_ms} inline_scan_overhead_ms={inline_ms - flat_ms} helper_scan_overhead_ms={adapter_ms - inline_ms} adapter_watch_overhead_ms={adapter_watch_ms - watch_ms} inline_watch_overhead_ms={inline_watch_ms - watch_ms} helper_watch_overhead_ms={adapter_watch_ms - inline_watch_ms} adapter_compact_overhead_ms={adapter_compact_ms - flat_compact_ms} flat_compact_overhead_ms={flat_compact_ms - list_compact_ms}"
-    return len of cases
-
-define metadata_pressure_config(size) as:
-    if size < 1:
-        size is 1
-    return {
-        "name": f"metadata-{size}",
-        "nvars": 20 * size,
-        "learnts": 80 * size,
-        "width": 3
-    }
-
-define metadata_pressure_base_clauses(nvars) as:
-    local clauses is []
-    for v in range of (nvars + 1):
-        if v > 0:
-            append of [clauses, [v]]
-    return clauses
-
-define metadata_pressure_learnt(nvars, idx, width) as:
-    local clause is []
-    for off in range of width:
-        local v is ((idx + off) % nvars) + 1
-        local lit is v
-        if ((idx + off) % 2) == 1:
-            lit is 0 - v
-        append of [clause, lit]
-    return clause
-
-define metadata_churn_config(size) as:
-    if size < 1:
-        size is 1
-    return {
-        "name": f"metadata-churn-{size}",
-        "nvars": 16 * size,
-        "waves": size + 2,
-        "wave_learnts": 24 * size,
-        "width": 4,
-        "pin_count": 4 * size
-    }
-
-define metadata_pin_reason_refs(state, refs, nvars, wave, pin_count) as:
-    local pinned is 0
-    local slot is wave
-    for ref in refs:
-        if pinned >= pin_count:
-            return pinned
-        if ref >= 0:
-            local v is (slot % nvars) + 1
-            state.reason[v] is ref
-            pinned += 1
-            slot += 3
-    return pinned
-
-define run_metadata_churn_case(churn_cfg, emit_lines) as:
-    local churn_clauses is metadata_pressure_base_clauses of churn_cfg.nvars
-    local churn_store is clause_store_from_clauses of churn_clauses
-    local churn_stats is cdcl_empty_stats of null
-    local churn_asg is make_assignment of churn_cfg.nvars
-    local churn_state is build_cdcl_state of [churn_cfg.nvars, churn_store, churn_asg, churn_stats, null]
-    assert of [churn_state.ok != 0, "metadata churn build failed"]
-    churn_state.learnt_limit is floor of (churn_cfg.wave_learnts / 3)
-    if churn_state.learnt_limit < 1:
-        churn_state.learnt_limit is 1
-
-    local total_add_ms is 0
-    local total_reduce_ms is 0
-    local total_compact_ms is 0
-    local total_pinned is 0
-    local churn_global_idx is 0
-
-    for wave in range of churn_cfg.waves:
-        local wave_refs is []
-        local add_t0 is monotonic_ns of null
-        for i in range of churn_cfg.wave_learnts:
-            local clause is metadata_pressure_learnt of [churn_cfg.nvars, churn_global_idx, churn_cfg.width]
-            local ci is add_cdcl_clause of [churn_store, churn_state, clause, 1, churn_stats]
-            local state_activity is ((churn_global_idx + (wave * 7)) % 29) / 29
-            churn_state.clause_activity[ci] is state_activity
-            churn_stats.learnts += 1
-            append of [wave_refs, ci]
-            churn_global_idx += 1
-        local pinned is metadata_pin_reason_refs of [churn_state, wave_refs, churn_cfg.nvars, wave, churn_cfg.pin_count]
-        total_pinned += pinned
-        local add_t1 is monotonic_ns of null
-        local add_ms is (add_t1 - add_t0) / 1000000
-        total_add_ms += add_ms
-
-        local reduce_t0 is monotonic_ns of null
-        local removed is reduce_learnt_db of [churn_store, churn_state, churn_stats]
-        local reduce_t1 is monotonic_ns of null
-        local reduce_ms is (reduce_t1 - reduce_t0) / 1000000
-        total_reduce_ms += reduce_ms
-
-        local compact_t0 is monotonic_ns of null
-        if removed > 0:
-            churn_store is compact_deleted_clauses of [churn_cfg.nvars, churn_store, churn_state, churn_stats]
-        local compact_t1 is monotonic_ns of null
-        local compact_ms is (compact_t1 - compact_t0) / 1000000
-        total_compact_ms += compact_ms
-
-        local active is count_active_learnts of churn_state
-        local reason_summary is ref_list_summary of churn_state.reason
-        assert of [active == churn_stats.active_learnts, f"metadata churn active mismatch wave {wave}"]
-        assert of [(clause_store_len of churn_store) == (len of churn_state.clause_learnt), f"metadata churn metadata length mismatch wave {wave}"]
-        if emit_lines != 0:
-            print of f"metadata churn wave {churn_cfg.name}-{wave + 1}: added={churn_cfg.wave_learnts} removed={removed} clauses={clause_store_len of churn_store} active_learnts={active} pinned={pinned} reason_active={reason_summary.active} reason_checksum={reason_summary.checksum} add_ms={add_ms} reduce_ms={reduce_ms} compact_ms={compact_ms}"
-
-    local final_active is count_active_learnts of churn_state
-    local final_reason_summary is ref_list_summary of churn_state.reason
-    if emit_lines != 0:
-        print of f"metadata churn summary {churn_cfg.name}: waves={churn_cfg.waves} vars={churn_cfg.nvars} learnts_added={churn_stats.learnt_allocs} active_learnts={final_active} total_pinned={total_pinned} clause_allocs={churn_stats.clause_allocs} learnt_deleted={churn_stats.learnt_deleted} locked_kept={churn_stats.learnt_kept_locked} compact_runs={churn_stats.compact_runs} compact_removed={churn_stats.compact_removed} compact_kept={churn_stats.compact_kept} compact_clause_copies={churn_stats.compact_clause_copies} compact_clause_lits={churn_stats.compact_clause_lits} watch_rebuilds={churn_stats.watch_rebuilds} compact_replays={churn_stats.compact_replays} reason_active={final_reason_summary.active} reason_checksum={final_reason_summary.checksum} int_vector_state={churn_state.int_vector_state} add_ms={total_add_ms} reduce_ms={total_reduce_ms} compact_ms={total_compact_ms}"
-
-    return {
-        "waves": churn_cfg.waves,
-        "nvars": churn_cfg.nvars,
-        "learnts_added": churn_stats.learnt_allocs,
-        "active_learnts": final_active,
-        "total_pinned": total_pinned,
-        "clause_allocs": churn_stats.clause_allocs,
-        "learnt_deleted": churn_stats.learnt_deleted,
-        "locked_kept": churn_stats.learnt_kept_locked,
-        "compact_runs": churn_stats.compact_runs,
-        "compact_removed": churn_stats.compact_removed,
-        "compact_clause_copies": churn_stats.compact_clause_copies,
-        "compact_clause_lits": churn_stats.compact_clause_lits,
-        "watch_rebuilds": churn_stats.watch_rebuilds,
-        "compact_replays": churn_stats.compact_replays,
-        "reason_active": final_reason_summary.active,
-        "reason_checksum": final_reason_summary.checksum
-    }
-
-define run_metadata_benchmarks(size) as:
-    local metadata_cfg is metadata_pressure_config of size
-    local clauses is metadata_pressure_base_clauses of metadata_cfg.nvars
-    local store is clause_store_from_clauses of clauses
-    local stats is cdcl_empty_stats of null
-    local asg is make_assignment of metadata_cfg.nvars
-
-    local t0 is monotonic_ns of null
-    local state is build_cdcl_state of [metadata_cfg.nvars, store, asg, stats, null]
-    assert of [state.ok != 0, "metadata pressure build failed"]
-    state.learnt_limit is floor of (metadata_cfg.learnts / 4)
-    if state.learnt_limit < 1:
-        state.learnt_limit is 1
-
-    for i in range of metadata_cfg.learnts:
-        local clause is metadata_pressure_learnt of [metadata_cfg.nvars, i, metadata_cfg.width]
-        local ci is add_cdcl_clause of [store, state, clause, 1, stats]
-        state.clause_activity[ci] is (i % 17) / 17
-        stats.learnts += 1
-
-    local t1 is monotonic_ns of null
-    local add_ms is (t1 - t0) / 1000000
-
-    local rt0 is monotonic_ns of null
-    local removed_learnts is reduce_learnt_db of [store, state, stats]
-    local rt1 is monotonic_ns of null
-    local reduce_ms is (rt1 - rt0) / 1000000
-
-    local ct0 is monotonic_ns of null
-    if removed_learnts > 0:
-        store is compact_deleted_clauses of [metadata_cfg.nvars, store, state, stats]
-    local ct1 is monotonic_ns of null
-    local compact_ms is (ct1 - ct0) / 1000000
-
-    local active is count_active_learnts of state
-    assert of [active == stats.active_learnts, "metadata active learnt mismatch"]
-    assert of [stats.learnt_deleted == removed_learnts, "metadata deleted mismatch"]
-    assert of [stats.compact_removed == removed_learnts, "metadata compact removed mismatch"]
-    print of f"metadata compaction {metadata_cfg.name}: vars={metadata_cfg.nvars} base={metadata_cfg.nvars} learnts_added={metadata_cfg.learnts} clauses_after={clause_store_len of store} active_learnts={active} clause_allocs={stats.clause_allocs} learnt_allocs={stats.learnt_allocs} learnt_lits={stats.learnt_literals} reduce_runs={stats.reduce_runs} reduce_scans={stats.reduce_scans} learnt_deleted={stats.learnt_deleted} compact_runs={stats.compact_runs} compact_removed={stats.compact_removed} compact_kept={stats.compact_kept} compact_clause_copies={stats.compact_clause_copies} compact_clause_lits={stats.compact_clause_lits} watch_rebuilds={stats.watch_rebuilds} compact_replays={stats.compact_replays} build_add_ms={add_ms} reduce_ms={reduce_ms} compact_ms={compact_ms}"
-    local churn_summary is run_metadata_churn_case of [metadata_churn_config of size, 1]
-    assert of [churn_summary.compact_runs >= 0, "metadata churn compact or glue"]
-    return 1
-
-define run_parse_benchmarks(size) as:
-    local cases is large_fixture_cases of size
-    for c in cases:
-        local bt0 is monotonic_ns of null
-        local text is case_to_dimacs_text of c
-        local bt1 is monotonic_ns of null
-        local builder_build_ms is (bt1 - bt0) / 1000000
-
-        local ct0 is monotonic_ns of null
-        local concat_text is case_to_dimacs_text_concat of c
-        local ct1 is monotonic_ns of null
-        local concat_build_ms is (ct1 - ct0) / 1000000
-        assert of [text == concat_text, f"text_builder DIMACS mismatch {c.name}"]
-
-        print of f"build concat {c.name}: text_len={len of concat_text} clauses={len of c.clauses} ms={concat_build_ms}"
-        print of f"build text_builder {c.name}: text_len={len of text} clauses={len of c.clauses} ms={builder_build_ms}"
-
-        local pt0 is monotonic_ns of null
-        local parsed is parse_dimacs_text of text
-        local pt1 is monotonic_ns of null
-        local pms is (pt1 - pt0) / 1000000
-        assert_dimacs_ok of parsed
-        print of f"parse fixture {c.name}: text_len={len of text} vars={parsed.nvars} clauses={len of parsed.clauses} declared_vars={parsed.declared_vars} declared_clauses={parsed.declared_clauses} ok={parsed.ok} errors={parsed.error_count} ms={pms}"
-
-        ct0 is monotonic_ns of null
-        local cdcl is solve_cnf_cdcl of [parsed.nvars, parsed.clauses]
-        ct1 is monotonic_ns of null
-        local cms is (ct1 - ct0) / 1000000
-        print of f"fixture cdcl {c.name}: status={cdcl.status} decisions={cdcl.decisions} propagations={cdcl.propagations} conflicts={cdcl.conflicts} learnts={cdcl.learnts} restarts={cdcl.restarts} compact_runs={cdcl.compact_runs} ms={cms}"
-    return len of cases
-
-define run_scan_parse_benchmarks(size) as:
-    local cases is large_fixture_cases of size
-    for c in cases:
-        local text is case_to_dimacs_text of c
-
-        local pt0 is monotonic_ns of null
-        local split_parsed is parse_dimacs_text of text
-        local pt1 is monotonic_ns of null
-        local split_ms is (pt1 - pt0) / 1000000
-        assert_dimacs_ok of split_parsed
-
-        local st0 is monotonic_ns of null
-        local scan_parsed is parse_dimacs_text_scan of text
-        local st1 is monotonic_ns of null
-        local scan_ms is (st1 - st0) / 1000000
-        assert_dimacs_ok of scan_parsed
-        assert_dimacs_same of [c.name, split_parsed, scan_parsed]
-
-        local tt0 is monotonic_ns of null
-        local token_parsed is parse_dimacs_text_tokens of text
-        local tt1 is monotonic_ns of null
-        local token_ms is (tt1 - tt0) / 1000000
-        assert_dimacs_ok of token_parsed
-        assert_dimacs_same of [c.name, split_parsed, token_parsed]
-
-        local it0 is monotonic_ns of null
-        local ints_parsed is parse_dimacs_text_ints of text
-        local it1 is monotonic_ns of null
-        local ints_ms is (it1 - it0) / 1000000
-        assert_dimacs_ok of ints_parsed
-        assert_dimacs_same of [c.name, split_parsed, ints_parsed]
-
-        print of f"parse split {c.name}: text_len={len of text} vars={split_parsed.nvars} clauses={len of split_parsed.clauses} ok={split_parsed.ok} errors={split_parsed.error_count} ms={split_ms}"
-        print of f"parse scan {c.name}: text_len={len of text} vars={scan_parsed.nvars} clauses={len of scan_parsed.clauses} ok={scan_parsed.ok} errors={scan_parsed.error_count} ms={scan_ms}"
-        print of f"parse tokens {c.name}: text_len={len of text} vars={token_parsed.nvars} clauses={len of token_parsed.clauses} ok={token_parsed.ok} errors={token_parsed.error_count} int_tokens=1 ms={token_ms}"
-        print of f"parse ints {c.name}: text_len={len of text} vars={ints_parsed.nvars} clauses={len of ints_parsed.clauses} ok={ints_parsed.ok} errors={ints_parsed.error_count} ms={ints_ms}"
-
-        local ct0 is monotonic_ns of null
-        local cdcl is solve_cnf_cdcl of [ints_parsed.nvars, ints_parsed.clauses]
-        local ct1 is monotonic_ns of null
-        local cms is (ct1 - ct0) / 1000000
-        print of f"ints fixture cdcl {c.name}: status={cdcl.status} decisions={cdcl.decisions} propagations={cdcl.propagations} conflicts={cdcl.conflicts} learnts={cdcl.learnts} restarts={cdcl.restarts} compact_runs={cdcl.compact_runs} ms={cms}"
-    return len of cases
-
-define run_diagnostic_benchmarks(size) as:
-    local cases is diagnostic_pressure_cases of size
-    for c in cases:
-        local split_t0 is monotonic_ns of null
-        local split_parsed is parse_dimacs_text of c.text
-        local split_t1 is monotonic_ns of null
-        local split_ms is (split_t1 - split_t0) / 1000000
-        assert of [split_parsed.ok == 0, f"diagnostic split unexpectedly ok {c.name}"]
-        local split_summary is diagnostic_error_summary of split_parsed
-
-        local scan_t0 is monotonic_ns of null
-        local scan_parsed is parse_dimacs_text_scan of c.text
-        local scan_t1 is monotonic_ns of null
-        local scan_ms is (scan_t1 - scan_t0) / 1000000
-        assert of [scan_parsed.ok == 0, f"diagnostic scan unexpectedly ok {c.name}"]
-        assert_dimacs_same of [f"diagnostic scan parser {c.name}", split_parsed, scan_parsed]
-        local scan_summary is diagnostic_error_summary of scan_parsed
-
-        local token_t0 is monotonic_ns of null
-        local token_parsed is parse_dimacs_text_tokens of c.text
-        local token_t1 is monotonic_ns of null
-        local token_ms is (token_t1 - token_t0) / 1000000
-        assert of [token_parsed.ok == 0, f"diagnostic token unexpectedly ok {c.name}"]
-        assert_dimacs_same of [f"diagnostic token parser {c.name}", split_parsed, token_parsed]
-        local token_summary is diagnostic_error_summary of token_parsed
-
-        print of f"diagnostic split {c.name}: text_len={len of c.text} clauses={len of split_parsed.clauses} declared_vars={split_parsed.declared_vars} declared_clauses={split_parsed.declared_clauses} max_var={split_parsed.max_var} ok={split_parsed.ok} errors={split_summary.errors} error_chars={split_summary.error_chars} error_checksum={split_summary.checksum} ms={split_ms}"
-        print of f"diagnostic scan {c.name}: text_len={len of c.text} clauses={len of scan_parsed.clauses} declared_vars={scan_parsed.declared_vars} declared_clauses={scan_parsed.declared_clauses} max_var={scan_parsed.max_var} ok={scan_parsed.ok} errors={scan_summary.errors} error_chars={scan_summary.error_chars} error_checksum={scan_summary.checksum} ms={scan_ms}"
-        print of f"diagnostic tokens {c.name}: text_len={len of c.text} clauses={len of token_parsed.clauses} declared_vars={token_parsed.declared_vars} declared_clauses={token_parsed.declared_clauses} max_var={token_parsed.max_var} ok={token_parsed.ok} errors={token_summary.errors} error_chars={token_summary.error_chars} error_checksum={token_summary.checksum} int_tokens=1 ms={token_ms}"
-    return len of cases
-
-define run_file_benchmarks(size) as:
-    local cases is large_fixture_cases of size
-    for c in cases:
-        local text is case_to_dimacs_text of c
-        local path is mktemp of null
-        assert of [(len of path) > 0, "mktemp failed for file benchmark"]
-
-        local wt0 is monotonic_ns of null
-        local wrote is write_text of [path, text]
-        local wt1 is monotonic_ns of null
-        local wms is (wt1 - wt0) / 1000000
-        if not wrote:
-            if file_exists of path:
-                remove_file of path
-        assert of [wrote, "write_text failed for file benchmark"]
-
-        local pt0 is monotonic_ns of null
-        local parsed is parse_dimacs_file of path
-        local pt1 is monotonic_ns of null
-        local pms is (pt1 - pt0) / 1000000
-        assert_dimacs_ok of parsed
-        assert of [parsed.nvars == c.nvars, "file benchmark parsed var mismatch"]
-        assert of [(len of parsed.clauses) == (len of c.clauses), "file benchmark parsed clause mismatch"]
-
-        local removed is remove_file of path
-        assert of [removed, "rm failed for file benchmark"]
-
-        print of f"file fixture {c.name}: text_len={len of text} wrote={wrote} removed={removed} vars={parsed.nvars} clauses={len of parsed.clauses} declared_vars={parsed.declared_vars} declared_clauses={parsed.declared_clauses} ok={parsed.ok} errors={parsed.error_count} write_ms={wms} parse_file_ms={pms}"
-
-        local ct0 is monotonic_ns of null
-        local cdcl is solve_cnf_cdcl of [parsed.nvars, parsed.clauses]
-        local ct1 is monotonic_ns of null
-        local cms is (ct1 - ct0) / 1000000
-        print of f"file cdcl {c.name}: status={cdcl.status} decisions={cdcl.decisions} propagations={cdcl.propagations} conflicts={cdcl.conflicts} learnts={cdcl.learnts} restarts={cdcl.restarts} compact_runs={cdcl.compact_runs} ms={cms}"
-    return len of cases
-
-define run_corpus_benchmarks(manifest_path) as:
-    local selected_manifest is corpus_manifest_path of manifest_path
-    local cases is external_corpus_cases of selected_manifest
-    print of f"corpus manifest path={selected_manifest} cases={len of cases}"
-    for c in cases:
-        assert of [(file_exists of c.path), f"missing corpus file {c.path}"]
-
-        local pt0 is monotonic_ns of null
-        local text is read_text of c.path
-        local parsed is parse_dimacs_text of text
-        local pt1 is monotonic_ns of null
-        local pms is (pt1 - pt0) / 1000000
-        assert_dimacs_ok of parsed
-        assert of [parsed.nvars == c.nvars, f"corpus var mismatch {c.name}"]
-        assert of [(len of parsed.clauses) == c.nclauses, f"corpus clause mismatch {c.name}"]
-        assert of [parsed.declared_vars == c.nvars, f"corpus declared var mismatch {c.name}"]
-        assert of [parsed.declared_clauses == c.nclauses, f"corpus declared clause mismatch {c.name}"]
-        print of f"corpus parse split {c.name}: family={c.family} path={c.path} text_len={len of text} vars={parsed.nvars} clauses={len of parsed.clauses} declared_vars={parsed.declared_vars} declared_clauses={parsed.declared_clauses} ok={parsed.ok} errors={parsed.error_count} ms={pms}"
-
-        local st0 is monotonic_ns of null
-        local scan_parsed is parse_dimacs_text_scan of text
-        local st1 is monotonic_ns of null
-        local sms is (st1 - st0) / 1000000
-        assert_dimacs_same of [f"corpus scan parser {c.name}", parsed, scan_parsed]
-        print of f"corpus parse scan {c.name}: family={c.family} text_len={len of text} vars={scan_parsed.nvars} clauses={len of scan_parsed.clauses} ok={scan_parsed.ok} errors={scan_parsed.error_count} ms={sms}"
-
-        local tt0 is monotonic_ns of null
-        local token_parsed is parse_dimacs_text_tokens of text
-        local tt1 is monotonic_ns of null
-        local tms is (tt1 - tt0) / 1000000
-        assert_dimacs_same of [f"corpus token parser {c.name}", parsed, token_parsed]
-        print of f"corpus parse tokens {c.name}: family={c.family} text_len={len of text} vars={token_parsed.nvars} clauses={len of token_parsed.clauses} ok={token_parsed.ok} errors={token_parsed.error_count} int_tokens=1 ms={tms}"
-
-        local it0 is monotonic_ns of null
-        local ints_parsed is parse_dimacs_text_ints of text
-        local it1 is monotonic_ns of null
-        local ims is (it1 - it0) / 1000000
-        assert_dimacs_same of [f"corpus ints parser {c.name}", parsed, ints_parsed]
-        print of f"corpus parse ints {c.name}: family={c.family} text_len={len of text} vars={ints_parsed.nvars} clauses={len of ints_parsed.clauses} ok={ints_parsed.ok} errors={ints_parsed.error_count} ms={ims}"
-
-        local ct0 is monotonic_ns of null
-        local cdcl is solve_cnf_cdcl of [parsed.nvars, parsed.clauses]
-        local ct1 is monotonic_ns of null
-        local cms is (ct1 - ct0) / 1000000
-        assert of [cdcl.status == c.expected, f"corpus status mismatch {c.name}"]
-        if cdcl.status == "SAT":
-            assert of [model_satisfies of [parsed.nvars, parsed.clauses, cdcl.model], f"corpus model mismatch {c.name}"]
-        print of f"corpus cdcl {c.name}: family={c.family} expected={c.expected} status={cdcl.status} decisions={cdcl.decisions} propagations={cdcl.propagations} conflicts={cdcl.conflicts} learnts={cdcl.learnts} backjumps={cdcl.backjumps} heap_pops={cdcl.order_pops} heap_inserts={cdcl.order_inserts} store_copies={cdcl.store_clause_copies} analysis_rebuild_lits={cdcl.analysis_rebuild_lits} analysis_store_lits={cdcl.analysis_store_lits} restarts={cdcl.restarts} compact_runs={cdcl.compact_runs} compact_clause_lits={cdcl.compact_clause_lits} clause_allocs={cdcl.clause_allocs} learnt_allocs={cdcl.learnt_allocs} ms={cms}"
-    return len of cases
-
-# ============================================================
-# Random 3-SAT generator and benchmark
-# ============================================================
-
-define gen_random_3sat(nvars, nclauses, seed_val) as:
-    seed_random of seed_val
-    local clauses is []
-    for i in range of nclauses:
-        local v1 is (random_int of [1, nvars])
-        local v2 is (random_int of [1, nvars])
-        loop while v2 == v1:
-            v2 is (random_int of [1, nvars])
-        local v3 is (random_int of [1, nvars])
-        loop while v3 == v1 or v3 == v2:
-            v3 is (random_int of [1, nvars])
-        if (random_int of [0, 1]) == 0:
-            v1 is 0 - v1
-        if (random_int of [0, 1]) == 0:
-            v2 is 0 - v2
-        if (random_int of [0, 1]) == 0:
-            v3 is 0 - v3
-        append of [clauses, [v1, v2, v3]]
-    return {"nvars": nvars, "clauses": clauses}
+# ---- Random 3-SAT at the hardest ratio ----
 
 define run_random_benchmarks(size) as:
-    if size < 1:
-        size is 1
-    local ratio is 4.27
-    local cases is []
-    append of [cases, {"nvars": 20 * size, "seed": 42}]
-    append of [cases, {"nvars": 20 * size, "seed": 100}]
-    append of [cases, {"nvars": 20 * size, "seed": 101}]
-    append of [cases, {"nvars": 20 * size, "seed": 102}]
-    append of [cases, {"nvars": 20 * size, "seed": 103}]
-    for c in cases:
-        local nclauses is floor of (c.nvars * ratio)
-        local r is gen_random_3sat of [c.nvars, nclauses, c.seed]
-        local label is f"random-3sat-{c.nvars}-{c.seed}"
-        local t0 is monotonic_ns of null
-        local result is solve_cnf_cdcl of [r.nvars, r.clauses]
-        local t1 is monotonic_ns of null
-        local ms is (t1 - t0) / 1000000
-        if result.status == "SAT":
-            assert of [model_satisfies of [r.nvars, r.clauses, result.model], f"random model mismatch {label}"]
-        print of f"random {label}: status={result.status} vars={c.nvars} clauses={nclauses} decisions={result.decisions} propagations={result.propagations} conflicts={result.conflicts} learnts={result.learnts} learnt_lits={result.learnt_literals} minimize_checks={result.minimize_checks} minimize_removed={result.minimize_removed} minimize_steps={result.minimize_steps} compact_runs={result.compact_runs} compact_clause_lits={result.compact_clause_lits} restarts={result.restarts} ms={ms}"
-    return len of cases
+    local seeds is [42, 100, 101, 102, 103]
+    for seed in seeds:
+        local nvars is 50 * size
+        _bench_solve of ["random", _bench_random of [nvars, floor of (4.27 * nvars), seed]]
+    return len of seeds
 
-# ============================================================
-# Proof-shape benchmark: refutation size / space / depth
-# ============================================================
-# On an UNSAT instance CDCL does not merely decide -- it emits a resolution
-# refutation. Conflict analysis IS resolution, and the sequence of learnt
-# clauses is the proof. So these runs measure proof complexity directly:
+# ---- The shape of refutations ----
 #
-#   size  = resolutions, learnt_literals, learnts  (how big the refutation is)
-#   space = peak_learnts   (live learnt clauses at the high-water mark)
-#   depth = max_level      (deepest decision level reached)
+# On an unsatisfiable formula the learnt clauses are a resolution refutation,
+# so these runs measure its size and the memory it needs:
 #
-# All three are reported together because they trade against each other: the
-# supercritical-tradeoff results concern families where minimizing one blows
-# another up superlinearly. A conflicts-only or time-only view hides that, and
-# a solver policy that "wins" on size while blowing up space is not a win.
+#   resolutions   steps of conflict analysis; those that shorten a learnt
+#                 clause and those that end the refutation are not counted
+#   peak_learnts  the most learnt clauses held at once
+#   max_level     the deepest decision level, which is a property of the search
 #
-# Each family is a ladder, so growth is visible within a single run. Both
-# UNSAT families must blow up exponentially -- pigeonhole by Haken 1985,
-# Tseitin by Urquhart 1987. A ladder that comes back polynomial means the
-# generator or the counters are broken, not that the theorem is wrong. That
-# makes this bench self-validating in the way a planted fault validates a
-# checker.
-#
-# Runtime note: the Tseitin hardness axis is min(rows, cols), so the square
-# torus is where the exponential actually lives. The ladder pairs 3x3-odd with
-# its 3x3-even control instead of stepping to 4x4 -- same graph, same clause
-# count, charge parity flipped. The control closing with zero conflicts is the
-# evidence that the blowup is the parity obstruction and not the encoding.
+# They are reported together because they trade against each other: a policy
+# that needs fewer resolutions and far more clauses is no win. Every
+# refutation of the pigeonhole formulas grows exponentially (Haken 1985). A
+# ladder that does not means that the generator or a counter is broken. The
+# tori have three rows however long they get, so refutations that grow in
+# proportion exist, and their ladder shows how close the solver comes. The
+# control is the same graph with an even charge: satisfiable, and closed
+# almost at once.
 
-define proof_ladder_families(size) as:
-    if size < 1:
-        size is 1
-    local families is []
-
-    local php_cases is []
-    for php_step in range of 3:
-        local php_holes is size + 2 + php_step
-        # pigeonhole_case carries no expected status; more pigeons than holes
-        # is UNSAT by construction.
-        local php_case is pigeonhole_case of [php_holes + 1, php_holes]
-        append of [php_cases, {
-            "name": php_case.name,
-            "nvars": php_case.nvars,
-            "clauses": php_case.clauses,
-            "expected": "UNSAT"
-        }]
-    append of [families, {
-        "family": "pigeonhole",
-        "hardness": "counting; 2^Omega(n) resolution (Haken 1985)",
-        "cases": php_cases
-    }]
-
-    local color_cases is []
-    for color_step in range of 3:
-        local color_count is size + 2 + color_step
-        append of [color_cases, complete_graph_color_case of [color_count + 1, color_count]]
-    append of [families, {
-        "family": "graph-coloring",
-        "hardness": "counting; pigeonhole relabelled, not an independent family",
-        "cases": color_cases
-    }]
-
-    local tseitin_cases is []
-    local tseitin_side is size + 2
-    append of [tseitin_cases, tseitin_torus_case of [tseitin_side, tseitin_side, 1]]
-    append of [tseitin_cases, tseitin_torus_case of [tseitin_side, tseitin_side, 0]]
-    append of [families, {
-        "family": "tseitin-torus",
-        "hardness": "parity + expansion; 2^Omega(min(rows,cols)) (Urquhart 1987)",
-        "cases": tseitin_cases
-    }]
-
-    return families
-
-define proof_bench_policies() as:
-    # Three policies, not the full heuristic sweep: the Tseitin case costs
-    # seconds per solve, so the sweep width is the runtime knob here.
-    local proof_policies is []
-    append of [proof_policies, {
-        "name": "geom-saved",
-        "restart_policy": "geometric",
-        "restart_first": 3,
-        "restart_growth": 2,
-        "phase_policy": "saved"
-    }]
-    append of [proof_policies, {
-        "name": "luby-saved",
-        "restart_policy": "luby",
-        "restart_first": 3,
-        "restart_growth": 2,
-        "phase_policy": "saved"
-    }]
-    append of [proof_policies, {
-        "name": "geom-negative",
-        "restart_policy": "geometric",
-        "restart_first": 3,
-        "restart_growth": 2,
-        "phase_policy": "negative"
-    }]
-    return proof_policies
+define _proof_families(size) as:
+    local holes is size + 2
+    return [
+        # colorings of complete graphs would be the same formulas
+        {"name": "pigeonhole", "cases": [pigeonhole_case of [holes + i + 1, holes + i] for i in range of 4]},
+        {"name": "tseitin-torus", "cases": [tseitin_torus_case of [3, holes + i, 1] for i in range of 3]},
+        {"name": "tseitin-control", "cases": [tseitin_torus_case of [3, holes + i, 0] for i in range of 3]}
+    ]
 
 define run_proof_benchmarks(size) as:
-    local proof_families is proof_ladder_families of size
-    local proof_policies is proof_bench_policies of null
-    local proof_case_count is 0
+    local solved is 0
+    for policy in [{"name": "default", "options": {}}, {"name": "luby", "options": {"restart_policy": "luby"}}, {"name": "no-restarts", "options": {"restart_policy": "none"}}]:
+        for family in _proof_families of size:
+            local results is [_bench_solve of [f"proof {policy.name}", formula, policy.options] for formula in family.cases]
+            local line is f"proof ladder {policy.name} {family.name}:"
+            for name in ["resolutions", "peak_learnts", "max_level"]:
+                line is line + f" {name}={join of [[result[name] for result in results], ","]}"
+            print of line
+            solved += len of results
+    return solved
 
-    for proof_family in proof_families:
-        print of f"proof family {proof_family.family}: hardness={proof_family.hardness}"
+# ---- Reading DIMACS ----
 
-        for proof_policy in proof_policies:
-            local proof_options is {
-                "restart_policy": proof_policy.restart_policy,
-                "restart_first": proof_policy.restart_first,
-                "restart_growth": proof_policy.restart_growth,
-                "phase_policy": proof_policy.phase_policy
+define _parse_cases(size) as:
+    return [
+        grid_implication_case of [30 * size, 30 * size, 0],
+        chain_case of [3000 * size, 1],
+        wide_clause_case of [200 * size, 8, 1000 * size]
+    ]
+
+# The fast path, the same text with a comment on every tenth line, and a text
+# with an error in its last clause.
+define run_parse_benchmarks(size) as:
+    local cases is _parse_cases of size
+    for formula in cases:
+        local text is dimacs_text of [formula.nvars, formula.clauses]
+        local lines is split of [text, "\n"]
+        local commented is []
+        local i is 0
+        for line in lines:
+            if i % 10 == 1:
+                append of [commented, "c a comment"]
+            append of [commented, line]
+            i += 1
+        local variants is [
+            {"name": "plain", "text": text, "errors": 0},
+            {"name": "commented", "text": join of [commented, "\n"], "errors": 0},
+            {"name": "damaged", "text": text[0:-2] + "x 0\n", "errors": 1}
+        ]
+        for variant in variants:
+            local started is monotonic_ns of null
+            local cnf is parse_dimacs_text of variant.text
+            local ms is _bench_ms of started
+            if cnf.ok != (variant.errors == 0):
+                local detail is ""
+                if not cnf.ok:
+                    detail is f": {cnf.errors[0]}"
+                _bench_fail of f"{formula.name} {variant.name}: ok={cnf.ok}{detail}"
+            if cnf.ok and (cnf.nclauses != (len of formula.clauses) or cnf.nvars != formula.nvars):
+                _bench_fail of f"{formula.name} {variant.name}: read the wrong formula"
+            print of f"parse {variant.name} {formula.name}: bytes={len of variant.text} clauses={len of formula.clauses} ok={cnf.ok} ms={ms}"
+    return len of cases
+
+# ---- Ways to store clauses ----
+#
+# The same clauses as a list of lists, one flat list, and one buffer: the
+# time to read every literal of each, to build the list from the lists, and
+# the buffer from the list. The solver uses a buffer.
+
+define _sum_nested(clauses) as:
+    local total is 0
+    for clause in clauses:
+        for literal in clause:
+            total += literal
+    return total
+
+define _sum_flat(cells) as:
+    local total is 0
+    local i is 0
+    local count is (len of cells) + 0
+    loop while i < count:
+        total += cells[i]
+        i += 1
+    return total
+
+define run_storage_benchmarks(size) as:
+    local cases is _parse_cases of size
+    for formula in cases:
+        local started is monotonic_ns of null
+        local flat is []
+        for clause in formula.clauses:
+            for literal in clause:
+                append of [flat, literal]
+        local list_build is _bench_ms of started
+        started is monotonic_ns of null
+        local cells is buf_from_list of flat
+        local buffer_build is _bench_ms of started
+
+        started is monotonic_ns of null
+        local nested_sum is _sum_nested of formula.clauses
+        local nested_ms is _bench_ms of started
+        started is monotonic_ns of null
+        local flat_sum is _sum_flat of flat
+        local list_ms is _bench_ms of started
+        started is monotonic_ns of null
+        local buffer_sum is _sum_flat of cells
+        local buffer_ms is _bench_ms of started
+        if flat_sum != nested_sum or buffer_sum != nested_sum:
+            _bench_fail of f"{formula.name}: the sums differ"
+        print of f"storage {formula.name}: literals={len of flat} nested_read_ms={nested_ms} nested_to_list_ms={list_build} list_read_ms={list_ms} list_to_buffer_ms={buffer_build} buffer_read_ms={buffer_ms}"
+    return len of cases
+
+# ---- Files from a manifest ----
+
+define _manifest_number(text) as:
+    try:
+        return num of text
+    catch e:
+        return null
+
+define _manifest_entries(path) as:
+    local entries is []
+    local line_number is 0
+    for line in split of [read_text of path, "\n"]:
+        line_number += 1
+        line is trim of line
+        if line == "" or (starts_with of [line, "#"]):
+            continue
+        local cells is [trim of cell for cell in split of [line, "|"]]
+        local entry is null
+        if (len of cells) == 6 and (list_contains of [["SAT", "UNSAT"], cells[2]]):
+            entry is {
+                "name": cells[0],
+                "path": cells[1],
+                "expected": cells[2],
+                "nvars": _manifest_number of cells[3],
+                "nclauses": _manifest_number of cells[4],
+                "family": cells[5]
             }
-            local ladder_sizes is []
-            local ladder_spaces is []
-            local ladder_depths is []
+        if entry == null or entry.nvars == null or entry.nclauses == null:
+            _bench_fail of f"{path}: line {line_number}: expected name|path|SAT or UNSAT|vars|clauses|family"
+        append of [entries, entry]
+    if (len of entries) == 0:
+        _bench_fail of f"{path} lists no files"
+    return entries
 
-            for proof_case in proof_family.cases:
-                local pt0 is monotonic_ns of null
-                local proof_result is solve_cnf_cdcl_with_options of [proof_case.nvars, proof_case.clauses, proof_options]
-                local pt1 is monotonic_ns of null
-                local pms is (pt1 - pt0) / 1000000
-
-                assert of [proof_result.status == proof_case.expected, f"proof status mismatch {proof_case.name} {proof_policy.name}"]
-                if proof_result.status == "SAT":
-                    assert of [model_satisfies of [proof_case.nvars, proof_case.clauses, proof_result.model], f"proof model mismatch {proof_case.name} {proof_policy.name}"]
-
-                # Depth can only be credited on a refutation; a SAT close walks
-                # down once and never backjumps, so its triple is a control.
-                if proof_result.status == "UNSAT":
-                    append of [ladder_sizes, proof_result.resolutions]
-                    append of [ladder_spaces, proof_result.peak_learnts]
-                    append of [ladder_depths, proof_result.max_level]
-
-                print of f"proof {proof_policy.name} {proof_family.family} {proof_case.name}: status={proof_result.status} vars={proof_case.nvars} clauses={len of proof_case.clauses} size_resolutions={proof_result.resolutions} size_learnt_lits={proof_result.learnt_literals} size_learnts={proof_result.learnts} space_peak_learnts={proof_result.peak_learnts} depth_max_level={proof_result.max_level} conflicts={proof_result.conflicts} restarts={proof_result.restarts} ms={pms}"
-                proof_case_count += 1
-
-            if (len of ladder_sizes) > 1:
-                local growth_text is ""
-                local growth_i is 1
-                loop while growth_i < (len of ladder_sizes):
-                    local prev_size is ladder_sizes[growth_i - 1]
-                    local ratio_text is "n/a"
-                    if prev_size > 0:
-                        ratio_text is str of (floor of ((ladder_sizes[growth_i] / prev_size) * 100) / 100)
-                    if growth_text != "":
-                        growth_text is growth_text + ","
-                    growth_text is growth_text + ratio_text
-                    growth_i += 1
-                local sizes_text is join of [ladder_sizes, ","]
-                local spaces_text is join of [ladder_spaces, ","]
-                local depths_text is join of [ladder_depths, ","]
-                print of f"proof ladder {proof_policy.name} {proof_family.family}: sizes={sizes_text} spaces={spaces_text} depths={depths_text} size_growth={growth_text}"
-
-    return proof_case_count
+# Paths in the manifest are relative to the working directory.
+define run_corpus_benchmarks(manifest) as:
+    local entries is _manifest_entries of manifest
+    print of f"corpus manifest path={manifest} cases={len of entries}"
+    for entry in entries:
+        local started is monotonic_ns of null
+        local cnf is parse_dimacs_file of entry.path
+        local read_ms is _bench_ms of started
+        if not cnf.ok:
+            _bench_fail of f"{entry.path}: {cnf.errors[0]}"
+        if cnf.nvars != entry.nvars or cnf.nclauses != entry.nclauses:
+            _bench_fail of f"{entry.path}: {cnf.nvars} variables and {cnf.nclauses} clauses, but the manifest has {entry.nvars} and {entry.nclauses}"
+        entry.clauses is clause_lists of cnf.clauses
+        print of f"corpus read {entry.name}: family={entry.family} path={entry.path} ms={read_ms}"
+        _bench_solve of ["corpus cdcl", entry]
+    return len of entries

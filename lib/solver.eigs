@@ -1,1918 +1,1583 @@
-# lint: loaded-by ../minisat.eigs -- module fragment: the entry point (or the EigenOS ROM bundle) composes lib/ (#460)
 # ============================================================
-# DPLL baseline solver
+# EigenMiniSat CDCL core
 # ============================================================
+# A conflict-driven clause-learning SAT solver in one file. It loads nothing,
+# reads and writes no files, and keeps all solver state in the session that
+# cdcl_begin returns, so any number of solves can be in progress at once.
+# EigenOS concatenates this file, unmodified, into a desktop application;
+# tests/test_package.py holds it to that.
 #
-# Composition-free library: this file does NOT load its own
-# dependencies (it needs lib/int_vector.eigs loaded first). Entry
-# points compose — minisat.eigs and tests load int_vector before
-# this file. Same convention as tidelog's cbor/store split: a
-# self-loading library can't be embedded byte-unmodified where
-# load_file doesn't exist (the EigenOS ROM bundle concatenates
-# library files instead).
-
-define lit_encode(lit) as:
-    if lit > 0:
-        return (lit - 1) * 2
-    if lit < 0:
-        return 1 - ((lit + 1) * 2)
-    return -1
-
-define lit_decode(idx) as:
-    local lit is (bit_shr of [idx, 1]) + 1
-    if (idx % 2) == 1:
-        return 0 - lit
-    return lit
-
-define lit_neg_index(idx) as:
-    if (idx % 2) == 0:
-        return idx + 1
-    return idx - 1
-
-define make_assignment(nvars) as:
-    return filled_list of [nvars + 1, 0]
-
-define copy_assignment(asg) as:
-    return asg[:]
-
-define filled_list(size, value) as:
-    return [value for i in range of size]
-
-define lit_value(lit, asg) as:
-    local v is abs of lit
-    if v >= (len of asg):
-        return 0
-    local assigned is asg[v]
-    if assigned == 0:
-        return 0
-    if lit > 0:
-        if assigned == 1:
-            return 1
-        return -1
-    if assigned == -1:
-        return 1
-    return -1
-
-define assign_lit(asg, lit) as:
-    local v is abs of lit
-    local wanted is 1
-    if lit < 0:
-        wanted is -1
-    if v >= (len of asg):
-        return 0
-    if asg[v] == 0:
-        asg[v] is wanted
-        return 1
-    if asg[v] == wanted:
-        return 1
-    return 0
-
-define clause_satisfied(clause, asg) as:
-    for lit in clause:
-        if (lit_value of [lit, asg]) == 1:
-            return 1
-    return 0
-
-define clause_conflict(clause, asg) as:
-    if (len of clause) == 0:
-        return 1
-    for lit in clause:
-        if (lit_value of [lit, asg]) != -1:
-            return 0
-    return 1
-
-define unit_lit(clause, asg) as:
-    if (clause_satisfied of [clause, asg]) != 0:
-        return 0
-    local open_count is 0
-    local unit is 0
-    for lit in clause:
-        if (lit_value of [lit, asg]) == 0:
-            open_count += 1
-            unit is lit
-    if open_count == 1:
-        return unit
-    return 0
-
-define propagate_units(clauses, asg, stats) as:
-    local changed is 1
-    loop while changed != 0:
-        changed is 0
-        for clause in clauses:
-            if (clause_conflict of [clause, asg]) != 0:
-                stats.conflicts += 1
-                return 0
-            local u is unit_lit of [clause, asg]
-            if u != 0:
-                if (assign_lit of [asg, u]) == 0:
-                    stats.conflicts += 1
-                    return 0
-                stats.propagations += 1
-                changed is 1
-    return 1
-
-define all_clauses_satisfied(clauses, asg) as:
-    for clause in clauses:
-        if (clause_satisfied of [clause, asg]) == 0:
-            return 0
-    return 1
-
-define choose_var(asg) as:
-    for i in range of (len of asg):
-        if i > 0 and asg[i] == 0:
-            return i
-    return 0
-
-define dpll_rec(clauses, asg, stats) as:
-    if (propagate_units of [clauses, asg, stats]) == 0:
-        return null
-    if (all_clauses_satisfied of [clauses, asg]) != 0:
-        return asg
-
-    local v is choose_var of asg
-    if v == 0:
-        return asg
-
-    for val in [1, -1]:
-        local next is copy_assignment of asg
-        next[v] is val
-        stats.decisions += 1
-        local result is dpll_rec of [clauses, next, stats]
-        if result != null:
-            return result
-
-    return null
-
-define solve_cnf(nvars, clauses) as:
-    local stats is {"decisions": 0, "propagations": 0, "conflicts": 0}
-    local asg is make_assignment of nvars
-    local model is dpll_rec of [clauses, asg, stats]
-    local status is "UNSAT"
-    if model != null:
-        status is "SAT"
-    return {
-        "status": status,
-        "model": model,
-        "decisions": stats.decisions,
-        "propagations": stats.propagations,
-        "conflicts": stats.conflicts
-    }
-
-define make_watch_table(nvars) as:
-    local watches is []
-    for i in range of (nvars * 2):
-        append of [watches, []]
-    return watches
-
-define watch_add(watches, lit, clause_index) as:
-    local idx is lit_encode of lit
-    append of [watches[idx], clause_index]
-    return null
-
-define append_watch_tail(kept, old, start) as:
-    for ci in old[start:]:
-        append of [kept, ci]
-    return null
-
-define clause_store_empty() as:
-    return {
-        "offsets": [],
-        "sizes": [],
-        "lits": []
-    }
-
-define clause_store_add_clause(store, clause) as:
-    local ci is len of store.offsets
-    append of [store.offsets, len of store.lits]
-    append of [store.sizes, len of clause]
-    for lit in clause:
-        append of [store.lits, lit]
-    return ci
-
-define clause_store_from_clauses(clauses) as:
-    local store is clause_store_empty of null
-    for clause in clauses:
-        clause_store_add_clause of [store, clause]
-    return store
-
-define clause_store_len(store) as:
-    return len of store.offsets
-
-define clause_store_size(store, ci) as:
-    return store.sizes[ci]
-
-define clause_store_lit(store, ci, pos) as:
-    return store.lits[(store.offsets[ci]) + pos]
-
-define clause_store_clause(store, ci) as:
-    local off is store.offsets[ci]
-    return store.lits[off:(off + store.sizes[ci])]
-
-define clause_store_clause_counted(store, ci, stats) as:
-    if stats != null:
-        stats.store_clause_copies += 1
-        stats.store_clause_copy_lits += store.sizes[ci]
-    return clause_store_clause of [store, ci]
-
-define clause_store_reconstruct(store) as:
-    local out is []
-    for ci in range of (clause_store_len of store):
-        append of [out, clause_store_clause of [store, ci]]
-    return out
-
-define watch_table_summary(watches) as:
-    local occupied is 0
-    local max_bucket is 0
-    for bucket in watches:
-        local bucket_size is len of bucket
-        if bucket_size > 0:
-            occupied += 1
-        if bucket_size > max_bucket:
-            max_bucket is bucket_size
-    return {
-        "occupied": occupied,
-        "max_bucket": max_bucket
-    }
-
-define clause_store_seed_watches(nvars, store) as:
-    local watches is make_watch_table of nvars
-    local watch_a is []
-    local watch_b is []
-    local links is 0
-    for ci in range of (clause_store_len of store):
-        local size is clause_store_size of [store, ci]
-        if size == 0:
-            append of [watch_a, 0]
-            append of [watch_b, 0]
-        elif size == 1:
-            append of [watch_a, 0]
-            append of [watch_b, 0]
-        else:
-            append of [watch_a, 0]
-            append of [watch_b, 1]
-            watch_add of [watches, clause_store_lit of [store, ci, 0], ci]
-            watch_add of [watches, clause_store_lit of [store, ci, 1], ci]
-            links += 2
-
-    local summary is watch_table_summary of watches
-    return {
-        "watches": watches,
-        "watch_a": watch_a,
-        "watch_b": watch_b,
-        "links": links,
-        "occupied": summary.occupied,
-        "max_bucket": summary.max_bucket
-    }
-
-define clause_store_add_store_clause(target, source, ci, stats) as:
-    local new_ci is len of target.offsets
-    local start is source.offsets[ci]
-    local size is source.sizes[ci]
-    append of [target.offsets, len of target.lits]
-    append of [target.sizes, size]
-    if stats != null:
-        stats.compact_clause_copies += 1
-        stats.compact_clause_lits += size
-    for pos in range of size:
-        append of [target.lits, source.lits[start + pos]]
-    return new_ci
-
-define clause_store_compact_by_mask_counted(store, delete_mask, stats) as:
-    local compact is clause_store_empty of null
-    local mapping is []
-    local removed is 0
-    for ci in range of (clause_store_len of store):
-        if delete_mask[ci] == 0:
-            append of [mapping, clause_store_len of compact]
-            clause_store_add_store_clause of [compact, store, ci, stats]
-        else:
-            append of [mapping, -1]
-            removed += 1
-
-    compact.mapping is mapping
-    compact.removed is removed
-    compact.kept is clause_store_len of compact
-    return compact
-
-define clause_store_compact_by_mask(store, delete_mask) as:
-    return clause_store_compact_by_mask_counted of [store, delete_mask, null]
-
-define enqueue_watched(asg, trail, lit, stats, count_propagation) as:
-    local v is abs of lit
-    local wanted is 1
-    if lit < 0:
-        wanted is -1
-    if v >= (len of asg):
-        stats.conflicts += 1
-        return 0
-    if asg[v] == 0:
-        asg[v] is wanted
-        append of [trail, lit]
-        if count_propagation != 0:
-            stats.propagations += 1
-        return 1
-    if asg[v] == wanted:
-        return 1
-    stats.conflicts += 1
-    return 0
-
-define seed_trail_from_assignment(nvars, asg, trail) as:
-    for v in range of (nvars + 1):
-        if v > 0:
-            if asg[v] == 1:
-                append of [trail, v]
-            elif asg[v] == -1:
-                append of [trail, 0 - v]
-    return null
-
-define build_watched_state(nvars, clauses, asg, stats) as:
-    local watches is make_watch_table of nvars
-    local watch_a is []
-    local watch_b is []
-    local trail is []
-    local ok is 1
-
-    seed_trail_from_assignment of [nvars, asg, trail]
-
-    for ci in range of (len of clauses):
-        local clause is clauses[ci]
-        if (len of clause) == 0:
-            stats.conflicts += 1
-            ok is 0
-            append of [watch_a, 0]
-            append of [watch_b, 0]
-        elif (len of clause) == 1:
-            append of [watch_a, 0]
-            append of [watch_b, 0]
-            if (enqueue_watched of [asg, trail, clause[0], stats, 1]) == 0:
-                ok is 0
-        else:
-            append of [watch_a, 0]
-            append of [watch_b, 1]
-            watch_add of [watches, clause[0], ci]
-            watch_add of [watches, clause[1], ci]
-
-    return {
-        "ok": ok,
-        "watches": watches,
-        "watch_a": watch_a,
-        "watch_b": watch_b,
-        "trail": trail,
-        "qhead": 0
-    }
-
-define run_watched_queue(clauses, asg, state, stats) as:
-    loop while state.qhead < (len of state.trail):
-        local p is state.trail[state.qhead]
-        state.qhead += 1
-        local false_lit is 0 - p
-        local wi is lit_encode of false_lit
-        local old is state.watches[wi]
-        local kept is []
-
-        for old_pos in range of (len of old):
-            local ci is old[old_pos]
-            local clause is clauses[ci]
-            local wa is state.watch_a[ci]
-            local wb is state.watch_b[ci]
-
-            local false_pos is -1
-            local other_pos is -1
-            if clause[wa] == false_lit:
-                false_pos is wa
-                other_pos is wb
-            elif clause[wb] == false_lit:
-                false_pos is wb
-                other_pos is wa
-            else:
-                append of [kept, ci]
-                continue
-
-            local other_lit is clause[other_pos]
-            local other_val is lit_value of [other_lit, asg]
-            if other_val == 1:
-                append of [kept, ci]
-                continue
-
-            local found is 0
-            for k in range of (len of clause):
-                if k != false_pos and k != other_pos:
-                    local candidate is clause[k]
-                    if (lit_value of [candidate, asg]) != -1:
-                        if state.watch_a[ci] == false_pos:
-                            state.watch_a[ci] is k
-                        else:
-                            state.watch_b[ci] is k
-                        watch_add of [state.watches, candidate, ci]
-                        found is 1
-                        break
-
-            if found == 0:
-                append of [kept, ci]
-                if other_val == -1:
-                    stats.conflicts += 1
-                    append_watch_tail of [kept, old, old_pos + 1]
-                    state.watches[wi] is kept
-                    return 0
-                if (enqueue_watched of [asg, state.trail, other_lit, stats, 1]) == 0:
-                    append_watch_tail of [kept, old, old_pos + 1]
-                    state.watches[wi] is kept
-                    return 0
-
-        state.watches[wi] is kept
-
-    return 1
-
-define propagate_units_watched(nvars, clauses, asg, stats) as:
-    local state is build_watched_state of [nvars, clauses, asg, stats]
-    if state.ok == 0:
-        return 0
-    return run_watched_queue of [clauses, asg, state, stats]
-
-define dpll_rec_watched(nvars, clauses, asg, stats) as:
-    if (propagate_units_watched of [nvars, clauses, asg, stats]) == 0:
-        return null
-    if (all_clauses_satisfied of [clauses, asg]) != 0:
-        return asg
-
-    local v is choose_var of asg
-    if v == 0:
-        return asg
-
-    for val in [1, -1]:
-        local next is copy_assignment of asg
-        next[v] is val
-        stats.decisions += 1
-        local result is dpll_rec_watched of [nvars, clauses, next, stats]
-        if result != null:
-            return result
-
-    return null
-
-define solve_cnf_watched(nvars, clauses) as:
-    local stats is {"decisions": 0, "propagations": 0, "conflicts": 0}
-    local asg is make_assignment of nvars
-    local model is dpll_rec_watched of [nvars, clauses, asg, stats]
-    local status is "UNSAT"
-    if model != null:
-        status is "SAT"
-    return {
-        "status": status,
-        "model": model,
-        "decisions": stats.decisions,
-        "propagations": stats.propagations,
-        "conflicts": stats.conflicts
-    }
-
-define watched_cancel_to(state, asg, mark) as:
-    local i is (len of state.trail) - 1
-    loop while i >= mark:
-        local lit is state.trail[i]
-        asg[abs of lit] is 0
-        i -= 1
-
-    list_truncate of [state.trail, mark]
-    if state.qhead > mark:
-        state.qhead is mark
-    return null
-
-define watched_push_level(state) as:
-    append of [state.trail_lim, len of state.trail]
-    return len of state.trail_lim
-
-define watched_cancel_until(state, asg, level) as:
-    if level >= (len of state.trail_lim):
-        return null
-    local mark is state.trail_lim[level]
-    watched_cancel_to of [state, asg, mark]
-
-    list_truncate of [state.trail_lim, level]
-    return null
-
-define build_persistent_watched_state(nvars, clauses, asg, stats) as:
-    local state is build_watched_state of [nvars, clauses, asg, stats]
-    state.trail_lim is []
-    return state
-
-define dpll_rec_persistent(nvars, clauses, asg, state, stats) as:
-    if (run_watched_queue of [clauses, asg, state, stats]) == 0:
-        return null
-    if (all_clauses_satisfied of [clauses, asg]) != 0:
-        return copy_assignment of asg
-
-    local v is choose_var of asg
-    if v == 0:
-        return copy_assignment of asg
-
-    local base_level is len of state.trail_lim
-    watched_push_level of state
-
-    for val in [1, -1]:
-        local lit is v
-        if val < 0:
-            lit is 0 - v
-        stats.decisions += 1
-
-        if (enqueue_watched of [asg, state.trail, lit, stats, 0]) != 0:
-            local result is dpll_rec_persistent of [nvars, clauses, asg, state, stats]
-            if result != null:
-                return result
-
-        watched_cancel_until of [state, asg, base_level]
-        watched_push_level of state
-
-    watched_cancel_until of [state, asg, base_level]
-    return null
-
-define solve_cnf_persistent(nvars, clauses) as:
-    local stats is {"decisions": 0, "propagations": 0, "conflicts": 0}
-    local asg is make_assignment of nvars
-    local state is build_persistent_watched_state of [nvars, clauses, asg, stats]
-    local model is null
-    if state.ok != 0:
-        model is dpll_rec_persistent of [nvars, clauses, asg, state, stats]
-    local status is "UNSAT"
-    if model != null:
-        status is "SAT"
-    return {
-        "status": status,
-        "model": model,
-        "decisions": stats.decisions,
-        "propagations": stats.propagations,
-        "conflicts": stats.conflicts
-    }
-
-define order_better(state, a, b) as:
-    local activity is state.activity
-    if activity[a] == activity[b]:
-        return a < b
-    return activity[a] > activity[b]
-
-# The sifts move one variable through a hole instead of swapping pairs, which
-# leaves the same heap. Order is `order_better`, inlined: higher activity
-# first, lower variable index on a tie.
-define order_sift_up(state, idx) as:
-    local heap is state.order_heap
-    local pos is state.order_pos
-    local activity is state.activity
-    local i is idx
-    local v is heap[i]
-    local act is activity[v]
-    loop while i > 0:
-        local parent is bit_shr of [i - 1, 1]
-        local pv is heap[parent]
-        local pact is activity[pv]
-        if act < pact or (act == pact and v > pv):
-            break
-        heap[i] is pv
-        pos[pv] is i
-        i is parent
-    heap[i] is v
-    pos[v] is i
-    return null
-
-define order_sift_down(state, idx) as:
-    local heap is state.order_heap
-    local pos is state.order_pos
-    local activity is state.activity
-    local size is len of heap
-    local i is idx
-    local v is heap[i]
-    local act is activity[v]
-    loop while 1:
-        local child is (i * 2) + 1
-        if child >= size:
-            break
-        local cv is heap[child]
-        local cact is activity[cv]
-        local right is child + 1
-        if right < size:
-            local rv is heap[right]
-            local ract is activity[rv]
-            if ract > cact or (ract == cact and rv < cv):
-                child is right
-                cv is rv
-                cact is ract
-        if act > cact or (act == cact and v < cv):
-            break
-        heap[i] is cv
-        pos[cv] is i
-        i is child
-    heap[i] is v
-    pos[v] is i
-    return null
-
-define order_insert(state, v, stats) as:
-    if v <= 0:
-        return null
-    if state.order_pos[v] >= 0:
-        return null
-
-    append of [state.order_heap, v]
-    local idx is (len of state.order_heap) - 1
-    state.order_pos[v] is idx
-    order_sift_up of [state, idx]
-    if stats != null:
-        stats.order_inserts += 1
-    return null
-
-define order_update_var(state, v) as:
-    local idx is state.order_pos[v]
-    if idx < 0:
-        return null
-    order_sift_up of [state, idx]
-    idx is state.order_pos[v]
-    order_sift_down of [state, idx]
-    return null
-
-define order_pop_best(state, stats) as:
-    local size is len of state.order_heap
-    if size == 0:
-        return 0
-
-    local best is state.order_heap[0]
-    local last is state.order_heap[size - 1]
-    state.order_pos[best] is -1
-    list_truncate of [state.order_heap, size - 1]
-    if (len of state.order_heap) > 0:
-        state.order_heap[0] is last
-        state.order_pos[last] is 0
-        order_sift_down of [state, 0]
-    if stats != null:
-        stats.order_pops += 1
-    return best
-
-define init_order_heap(nvars, asg, state) as:
-    for v in range of (nvars + 1):
-        if v > 0:
-            if asg[v] == 0:
-                order_insert of [state, v, null]
-    return null
-
-define choose_var_cdcl(asg, state, stats) as:
-    loop while (len of state.order_heap) > 0:
-        local v is order_pop_best of [state, stats]
-        if v > 0:
-            if asg[v] == 0:
-                return v
-            stats.order_skips += 1
-    return choose_var of asg
-
-# #84: MiniSat's varRescaleActivity constants. The limit is where the increment
-# is far enough from the double ceiling that no bump can saturate; the factor is
-# its reciprocal, so a rescale is exact in binary floating point only to the
-# extent 1e-100 is -- what matters is that it is uniform, not that it is exact.
-VAR_RESCALE_LIMIT is 1e100
-VAR_RESCALE_FACTOR is 1e-100
-
-define rescale_var_activity(state, stats) as:
-    # MiniSat's varRescaleActivity: divide every activity AND the increment by
-    # the same constant. Uniform scaling is order-preserving, so the heap stays
-    # valid and no re-heapify is needed -- only the exponent moves.
-    local n is len of state.activity
-    local i is 0
-    loop while i < n:
-        state.activity[i] is state.activity[i] * VAR_RESCALE_FACTOR
-        i += 1
-    state.var_inc is state.var_inc * VAR_RESCALE_FACTOR
-    stats.var_rescales += 1
-    return null
-
-define bump_var_activity(state, v, stats) as:
-    state.activity[v] is state.activity[v] + state.var_inc
-    stats.activity_bumps += 1
-    # `var_inc` grows as 1 / var_decay^conflicts and, unrescaled, reaches the
-    # double ceiling on conflict 13,828: 1e308 + 1e308 == 1e308, so every
-    # further bump is a no-op, activities tie, and `order_better` falls through
-    # to its `a < b` tie-break -- branching silently becomes static
-    # lowest-index-first. The heap keeps running; VSIDS does not (#84).
-    # `var_rescale_limit` of 0 selects that old unrescaled behaviour, which is
-    # what the pre-#84 ladder rungs were measured under.
-    if state.var_rescale_limit > 0:
-        if state.activity[v] > state.var_rescale_limit:
-            rescale_var_activity of [state, stats]
-    order_update_var of [state, v]
-    return null
-
-define bump_clause_activity(state, clause, stats) as:
-    state.bump_generation += 1
-    local gen is state.bump_generation
-    for lit in clause:
-        local v is abs of lit
-        if state.bump_seen[v] != gen:
-            state.bump_seen[v] is gen
-            bump_var_activity of [state, v, stats]
-    return null
-
-define decay_var_activity(state, stats) as:
-    state.var_inc is state.var_inc / state.var_decay
-    stats.activity_decays += 1
-    return null
-
-define clause_level_span(clause, state) as:
-    local levels is []
-    for lit in clause:
-        local lvl is state.level[abs of lit]
-        if not (list_contains of [levels, lvl]):
-            append of [levels, lvl]
-    return len of levels
-
-define init_clause_metadata(state, clause, learnt, stats) as:
-    append of [state.clause_learnt, learnt]
-    append of [state.clause_deleted, 0]
-    append of [state.clause_activity, 0]
-    append of [state.clause_lbd, clause_level_span of [clause, state]]
-    stats.clause_allocs += 1
-    if learnt != 0:
-        stats.learnt_allocs += 1
-        stats.learnt_literals += len of clause
-    return null
-
-# #85: MiniSat's claRescaleActivity constants, the clause-side mirror of the
-# variable-side pair above. Without them `clause_inc = 1 / 0.999^conflicts`
-# saturates at 1e308 past ~708,000 conflicts, and since every learnt clause is
-# bumped at creation, EVERY activity becomes 1e308 -- the sort key goes
-# constant and reduction deletes in scan order, oldest first, ignoring both
-# LBD and activity.
-CLAUSE_RESCALE_LIMIT is 1e20
-CLAUSE_RESCALE_FACTOR is 1e-20
-
-define rescale_clause_activity(state, stats) as:
-    local n is len of state.clause_activity
-    local i is 0
-    loop while i < n:
-        state.clause_activity[i] is state.clause_activity[i] * CLAUSE_RESCALE_FACTOR
-        i += 1
-    state.clause_inc is state.clause_inc * CLAUSE_RESCALE_FACTOR
-    stats.clause_rescales += 1
-    return null
-
-define bump_clause_db_activity(state, ci, stats) as:
-    if ci < 0:
-        return null
-    if ci >= (len of state.clause_activity):
-        return null
-    if state.clause_deleted[ci] != 0:
-        return null
-    state.clause_activity[ci] is state.clause_activity[ci] + state.clause_inc
-    stats.clause_activity_bumps += 1
-    if state.clause_rescale_limit > 0:
-        if state.clause_activity[ci] > state.clause_rescale_limit:
-            rescale_clause_activity of [state, stats]
-    return null
-
-define decay_clause_activity(state, stats) as:
-    state.clause_inc is state.clause_inc / state.clause_decay
-    stats.clause_activity_decays += 1
-    return null
-
-define clause_locked(store, state, ci) as:
-    # A clause is locked when it is the reason for some currently-assigned
-    # variable. Deleting a locked clause leaves a dangling reason: reduction
-    # only sets a flag, but the next compaction physically removes the clause
-    # and remaps state.reason[v] to -1, after which conflict analysis reads an
-    # IMPLIED literal as a decision and can learn an unsound clause.
-    #
-    # This must scan the clause. It cannot just check position 0 (as it did
-    # until 2026-07-30): unlike MiniSat this solver never swaps literals into
-    # slots 0/1 -- it tracks watch POSITIONS in watch_a/watch_b, which
-    # propagation moves to arbitrary indices, and rebuild_watches then resets
-    # them to 0/1 without regard to which literal is asserting. So neither
-    # position 0 nor the watch positions reliably hold the asserting literal.
-    # Confirmed unsound: pigeonhole-7-6 under --compact-policy eager produced a
-    # refutation that drat-trim REJECTED.
-    local size is clause_store_size of [store, ci]
-    if size < 1:
-        return 0
-    local off is store.offsets[ci]
-    local lits is store.lits
-    local reason is state.reason
-    local nreason is len of reason
-    for pos in range of size:
-        local v is abs of lits[off + pos]
-        if v < nreason:
-            if reason[v] == ci:
-                return 1
-    return 0
-
-define count_active_learnts(state) as:
-    local active is 0
-    for ci in range of (len of state.clause_learnt):
-        if state.clause_learnt[ci] != 0:
-            if state.clause_deleted[ci] == 0:
-                active += 1
-    return active
-
-define count_deleted_clauses(state) as:
-    local deleted is 0
-    for flag in state.clause_deleted:
-        if flag != 0:
-            deleted += 1
-    return deleted
-
-# Propagation stopped at a conflict: slide the unread watches from `start` down
-# to `keep`, dropping deleted clauses, and cut the bucket there.
-define close_watch_gap(bucket, keep, start, state, stats) as:
-    local clause_deleted is state.clause_deleted
-    local out is keep
-    for pos in range of [start, len of bucket]:
-        local ci is bucket[pos]
-        if clause_deleted[ci] != 0:
-            stats.deleted_watch_skips += 1
-        else:
-            bucket[out] is ci
-            out += 1
-    list_truncate of [bucket, out]
-    return null
-
-# #85: deletion order for reduce_learnt_db.
+#   cdcl_begin of [nvars, clauses, options]  -> session (options are optional)
+#   cdcl_step of [session, budget]           -> "RUNNING", "SAT", "UNSAT" or "UNKNOWN"
+#   cdcl_result of session                   -> status, model, core, proof and counters
+#   cdcl_add_clause of [session, clause]     add a clause, also during a solve
+#   cdcl_assume of [session, literals]       solve once with these literals true
+#   cdcl_take_proof of session               -> DRAT text recorded since the last call
+#   cdcl_default_options of null             -> every option with its default
+#   solve_cnf_cdcl of [nvars, clauses, options]  -> result, solved to completion
+#   model_satisfies of [nvars, clauses, model]   -> true or false
 #
-# The original key packed both terms into one scalar:
+# `clauses` is a list of clauses, each a list of literals v or -v for v in
+# 1..nvars. A large formula loads faster as one buffer of literals with a 0
+# after each clause. Anything else raises. Names that start with _cdcl_ are
+# internal.
 #
-#     (0 - clause_lbd[ci]) * 1000000 + clause_activity[ci]
+# ---- Data layout ----
 #
-# which makes LBD the major term only while activity stays below the 1e6 scale
-# factor. It does not: `clause_inc = 1 / 0.999^conflicts` crosses 1e6 at about
-# 13,805 conflicts, and measured on Tseitin 4x4 the top activity was ~190x the
-# LBD term -- so the sort was effectively activity-only, and "LBD-based clause
-# management (Glucose-style)" applied for roughly the first 14k conflicts of
-# any run and not at all on the longer ladder rungs.
+# A literal is 2v (v true) or 2v+1 (v false). Literal 0 ends a clause. Its
+# value is always 0, so a scan for a literal that is not false stops there.
 #
-# `lbd_major` sorts on the PAIR instead, so no constant has to bound the
-# activity range: sort by the minor key, then stably by the major one.
-# `sort_by` breaks ties by original index (the runtime's sort_by_pair_cmp), so
-# the activity order survives the second pass and the result is an exact
-# two-key sort -- no packing, no precision budget, scale-free by construction.
+#   val[lit]     1 true, -1 false, 0 unassigned
+#   neg[lit]     the opposite literal      vof[lit]   its variable
+#   level[v]     decision level            tpos[v]    position on the trail
+#   reason[v]    the watch node that implied v, 0 for a decision or a unit
+#   phase[v]     the literal v takes when it is decided
 #
-# `packed` selects the original key. Every ladder rung banked before #85 ran
-# under it, so comparing across the change needs both arms in one binary.
-define sort_reduce_candidates(candidates, state) as:
-    if state.clause_sort_key == "packed":
-        define packed_key(ci) as:
-            return (0 - state.clause_lbd[ci]) * 1000000 + state.clause_activity[ci]
-        return sort_by of [candidates, packed_key]
-    define activity_key(ci) as:
-        return state.clause_activity[ci]
-    define lbd_key(ci) as:
-        return 0 - state.clause_lbd[ci]
-    local by_activity is sort_by of [candidates, activity_key]
-    return sort_by of [by_activity, lbd_key]
+# A clause of two or more literals owns two watch nodes, a and a+1. Watch
+# lists are linked lists threaded through the nodes, so moving a watch
+# allocates nothing:
+#
+#   head[lit]    first node watching lit   nxt[w]     next node on that list
+#   olit[w]      the OTHER watched literal of the clause
+#   mate[w]      the clause's other node; once set it never changes
+#   rest[w]      arena index of the remaining literals, which end with 0
+#
+# Node w sits on the list of the literal it watches, which is therefore
+# olit[mate[w]]. When w is the reason for a variable, olit[w] is the implied
+# literal. Two arena cells precede the remaining literals: the glue, which is
+# 0 for a clause of the formula, and a counter of recent use. A two-literal
+# clause has no remaining literals and uses one of two shared empty tails: the
+# one at _CDCL_NO_TAIL, or _CDCL_LEARNT_TAIL with glue 1 if it was learnt.
+#
+# ---- Rules for the hot functions ----
+#
+# propagate, analyze, bump, minimize, cancel and pick take nearly all the
+# time. They keep to what the VM's JIT compiles well, measured 2026-12:
+#   * every array is a `buffer`. A buffer read costs half a list read.
+#   * buffer cells are floats, so the constants beside them are floats too
+#     (1.0, not 1): mixing the two costs 100 instructions more each time.
+#   * no builtin calls and no `for ... in range of` inside a loop.
+#   * no early `return`: the JIT compiles a function up to its first one.
 
-define reduce_learnt_db(store, state, stats) as:
-    local active is count_active_learnts of state
-    if active <= state.learnt_limit:
-        stats.active_learnts is active
-        return 0
+# The runtime refuses a buffer of more cells than this.
+_CDCL_MAX_CELLS is 10000000
+_CDCL_NO_TAIL is 3.0
+_CDCL_LEARNT_TAIL is 6.0
 
-    stats.reduce_runs += 1
+# A value for a message, in which 1 and "1" must not look the same.
+define _cdcl_named(value) as:
+    if (type of value) == "str":
+        return f"\"{value}\""
+    return f"{value}"
 
-    local candidates is []
-    for ci in range of (len of state.clause_learnt):
-        if state.clause_learnt[ci] != 0:
-            if state.clause_deleted[ci] == 0:
-                if (clause_store_size of [store, ci]) > 2:
-                    if (clause_locked of [store, state, ci]) != 0:
-                        stats.learnt_kept_locked += 1
-                    elif state.clause_lbd[ci] <= 2:
-                        stats.lbd_kept_glue += 1
-                    else:
-                        append of [candidates, ci]
-    stats.reduce_scans += 1
+define _cdcl_fail(message) as:
+    throw of {"kind": "value", "message": message}
 
-    local sorted_candidates is sort_reduce_candidates of [candidates, state]
-
-    local target_delete is bit_shr of [active, 1]
-    # #85: deletion ORDER only decides anything when there are more candidates
-    # than the run intends to delete. When target_delete >= len(candidates) the
-    # run deletes every candidate it has and any sort produces the same result,
-    # so a key change is inert on that instance no matter how wrong the key is.
-    # These two counters make that visible instead of leaving a reader to infer
-    # it from an A/B that came back identical.
-    stats.reduce_candidates += len of candidates
-    if (len of candidates) > target_delete:
-        stats.reduce_order_bound += 1
-    local deleted is 0
-    for ci in sorted_candidates:
-        if deleted >= target_delete:
-            break
-        state.clause_deleted[ci] is 1
-        stats.learnt_deleted += 1
-        deleted += 1
-
-    # Geometric by default (MiniSat's learntsize_inc). `learnt_limit` is a
-    # float so a x1.1 step on a small limit is not floored back to itself;
-    # growth 1 + increment 2 reproduces the pre-#86 schedule exactly.
-    state.learnt_limit is state.learnt_limit * state.learnt_limit_growth + state.learnt_limit_increment
-    stats.active_learnts is count_active_learnts of state
-    return deleted
-
-define remap_clause_ref(mapping, ci) as:
-    if ci < 0:
-        return -1
-    if ci >= (len of mapping):
-        return -1
-    return mapping[ci]
-
-define rebuild_watches(nvars, store, state, stats) as:
-    local watches is make_watch_table of nvars
-    local watch_a is []
-    local watch_b is []
-    for ci in range of (clause_store_len of store):
-        local size is clause_store_size of [store, ci]
-        if state.clause_deleted[ci] != 0:
-            append of [watch_a, 0]
-            append of [watch_b, 0]
-        elif size == 0:
-            append of [watch_a, 0]
-            append of [watch_b, 0]
-        elif size == 1:
-            append of [watch_a, 0]
-            append of [watch_b, 0]
-        else:
-            append of [watch_a, 0]
-            append of [watch_b, 1]
-            watch_add of [watches, clause_store_lit of [store, ci, 0], ci]
-            watch_add of [watches, clause_store_lit of [store, ci, 1], ci]
-
-    state.watches is watches
-    state.watch_a is watch_a
-    state.watch_b is watch_b
-
-    state.qhead is 0
-    stats.watch_rebuilds += 1
-    stats.compact_replays += len of state.trail
-    return null
-
-define compact_deleted_clauses(nvars, store, state, stats) as:
-    local delete_mask is []
-    local new_learnt is []
-    local new_deleted is []
-    local new_activity is []
-    local new_lbd is []
-    local removed is 0
-
-    for ci in range of (clause_store_len of store):
-        if state.clause_deleted[ci] == 0:
-            append of [delete_mask, 0]
-            append of [new_learnt, state.clause_learnt[ci]]
-            append of [new_deleted, 0]
-            append of [new_activity, state.clause_activity[ci]]
-            append of [new_lbd, state.clause_lbd[ci]]
-        else:
-            append of [delete_mask, 1]
-            removed += 1
-
-    if removed == 0:
-        return store
-
-    local compact_store is clause_store_compact_by_mask_counted of [store, delete_mask, stats]
-
-    for v in range of (len of state.reason):
-        state.reason[v] is remap_clause_ref of [compact_store.mapping, state.reason[v]]
-    state.conflict is remap_clause_ref of [compact_store.mapping, state.conflict]
-
-    state.clause_learnt is new_learnt
-    state.clause_deleted is new_deleted
-    state.clause_activity is new_activity
-    state.clause_lbd is new_lbd
-    rebuild_watches of [nvars, compact_store, state, stats]
-
-    stats.compact_runs += 1
-    stats.compact_removed += removed
-    stats.compact_kept += clause_store_len of compact_store
-    stats.compact_pending_deleted is 0
-    return compact_store
-
-define should_compact_deleted_clauses(store, state, stats) as:
-    local deleted is count_deleted_clauses of state
-    stats.compact_checks += 1
-    stats.compact_pending_deleted is deleted
-    if deleted == 0:
-        return 0
-    if state.compact_policy == "lazy":
-        stats.compact_deferred += 1
-        return 0
-    if deleted < state.compact_min_deleted:
-        stats.compact_deferred += 1
-        return 0
-    if (deleted * 100) < ((clause_store_len of store) * state.compact_waste_percent):
-        stats.compact_deferred += 1
-        return 0
-    return 1
-
-define save_phase_cdcl(state, v, wanted, stats) as:
-    if v >= (len of state.phase):
-        return null
-    if state.phase_saving == 0:
-        return null
-    if state.phase[v] != wanted:
-        stats.phase_flips += 1
-    state.phase[v] is wanted
-    stats.phase_saves += 1
-    return null
-
-define decision_lit_cdcl(state, v, stats) as:
-    if state.phase[v] < 0:
-        stats.phase_neg_decisions += 1
-        return 0 - v
-    stats.phase_pos_decisions += 1
-    return v
-
-define luby_value(index) as:
-    if index < 0:
-        return 1
-
-    local x is index
-    local size is 1
-    local seq is 0
-    loop while size < (x + 1):
-        seq += 1
-        size is (size * 2) + 1
-
-    loop while (size - 1) != x:
-        size is bit_shr of [size - 1, 1]
-        seq -= 1
-        x is x % size
-
-    return bit_shl of [1, seq]
+# ---- Options ----
 
 define cdcl_default_options() as:
     return {
-        "restart_policy": "geometric",
-        "restart_first": 3,
-        "restart_growth": 2,
+        # When to restart: "ema" when recent learnt clauses have a worse glue
+        # than the long-run average, "luby" or "geometric" on a schedule,
+        # "none" never.
+        "restart_policy": "ema",
+        # Fewest conflicts between restarts; the unit of the luby and
+        # geometric schedules.
+        "restart_first": 50,
+        "restart_growth": 1.5,
+        "restart_margin": 1.2,
+        # The value a decision tries first: "saved" and "saved_negative" repeat
+        # the variable's last value, starting from true and from false;
+        # "positive" and "negative" always use the same one.
         "phase_policy": "saved",
-        "phase_initial": 1,
-        "phase_saving": 1,
-        "compact_policy": "deferred",
-        "compact_min_deleted": 64,
-        "compact_waste_percent": 50,
-        # #84: 0 selects the pre-#84 unrescaled behaviour, where var_inc
-        # saturates at 1e308 on conflict 13,828 and VSIDS collapses to static
-        # index order. Kept selectable because every ladder rung banked before
-        # this fix ran under it -- comparing across the change needs both.
-        "var_rescale_limit": VAR_RESCALE_LIMIT,
-        # #85: 0 selects the pre-#85 unrescaled clause activity, and
-        # "packed" the pre-#85 sort key -- the pair the older rungs ran under.
-        "clause_rescale_limit": CLAUSE_RESCALE_LIMIT,
-        "clause_sort_key": "lbd_major",
-        # #86: -1 sizes the learnt DB against the instance
-        # (nClauses * learnt_limit_factor, floored at learnt_limit_min) and
-        # grows it geometrically. The pre-#86 schedule is
-        # {"learnt_limit_initial": 4, "learnt_limit_growth": 1,
-        #  "learnt_limit_increment": 2} -- the arm every earlier rung ran under.
-        "learnt_limit_initial": -1,
-        "learnt_limit_factor": 1 / 3,
-        "learnt_limit_min": 4,
-        "learnt_limit_growth": 1.1,
-        "learnt_limit_increment": 0,
-        "proof": 0
-    }
-
-define cdcl_merge_options(opts) as:
-    local merged_opts is cdcl_default_options of null
-    if opts == null:
-        return merged_opts
-    if (has_key of [opts, "var_rescale_limit"]):
-        merged_opts.var_rescale_limit is opts.var_rescale_limit
-        if merged_opts.var_rescale_limit < 0:
-            merged_opts.var_rescale_limit is 0
-    if (has_key of [opts, "clause_rescale_limit"]):
-        merged_opts.clause_rescale_limit is opts.clause_rescale_limit
-        if merged_opts.clause_rescale_limit < 0:
-            merged_opts.clause_rescale_limit is 0
-    if (has_key of [opts, "clause_sort_key"]):
-        merged_opts.clause_sort_key is opts.clause_sort_key
-        if merged_opts.clause_sort_key != "packed":
-            merged_opts.clause_sort_key is "lbd_major"
-    if (has_key of [opts, "learnt_limit_initial"]):
-        merged_opts.learnt_limit_initial is opts.learnt_limit_initial
-    if (has_key of [opts, "learnt_limit_factor"]):
-        merged_opts.learnt_limit_factor is opts.learnt_limit_factor
-        if merged_opts.learnt_limit_factor <= 0:
-            merged_opts.learnt_limit_factor is 1 / 3
-    if (has_key of [opts, "learnt_limit_min"]):
-        merged_opts.learnt_limit_min is floor of opts.learnt_limit_min
-        if merged_opts.learnt_limit_min < 1:
-            merged_opts.learnt_limit_min is 1
-    if (has_key of [opts, "learnt_limit_growth"]):
-        merged_opts.learnt_limit_growth is opts.learnt_limit_growth
-        if merged_opts.learnt_limit_growth < 1:
-            merged_opts.learnt_limit_growth is 1
-    if (has_key of [opts, "learnt_limit_increment"]):
-        merged_opts.learnt_limit_increment is opts.learnt_limit_increment
-        if merged_opts.learnt_limit_increment < 0:
-            merged_opts.learnt_limit_increment is 0
-    if (has_key of [opts, "restart_policy"]):
-        merged_opts.restart_policy is opts.restart_policy
-        if merged_opts.restart_policy != "luby":
-            merged_opts.restart_policy is "geometric"
-    if (has_key of [opts, "restart_first"]):
-        merged_opts.restart_first is floor of opts.restart_first
-        if merged_opts.restart_first < 1:
-            merged_opts.restart_first is 1
-    if (has_key of [opts, "restart_growth"]):
-        merged_opts.restart_growth is opts.restart_growth
-        if merged_opts.restart_growth < 1:
-            merged_opts.restart_growth is 1
-    if (has_key of [opts, "phase_policy"]):
-        merged_opts.phase_policy is opts.phase_policy
-        if merged_opts.phase_policy == "negative":
-            merged_opts.phase_initial is -1
-            merged_opts.phase_saving is 0
-        elif merged_opts.phase_policy == "positive":
-            merged_opts.phase_initial is 1
-            merged_opts.phase_saving is 0
-        elif merged_opts.phase_policy == "saved_negative":
-            merged_opts.phase_initial is -1
-            merged_opts.phase_saving is 1
-        else:
-            merged_opts.phase_policy is "saved"
-            merged_opts.phase_initial is 1
-            merged_opts.phase_saving is 1
-    if (has_key of [opts, "compact_policy"]):
-        merged_opts.compact_policy is opts.compact_policy
-        if merged_opts.compact_policy == "eager":
-            merged_opts.compact_min_deleted is 1
-            merged_opts.compact_waste_percent is 0
-        elif merged_opts.compact_policy == "lazy":
-            merged_opts.compact_policy is "lazy"
-        else:
-            merged_opts.compact_policy is "deferred"
-    if (has_key of [opts, "compact_min_deleted"]):
-        merged_opts.compact_min_deleted is floor of opts.compact_min_deleted
-        if merged_opts.compact_min_deleted < 1:
-            merged_opts.compact_min_deleted is 1
-    if (has_key of [opts, "compact_waste_percent"]):
-        merged_opts.compact_waste_percent is floor of opts.compact_waste_percent
-        if merged_opts.compact_waste_percent < 0:
-            merged_opts.compact_waste_percent is 0
-        if merged_opts.compact_waste_percent > 100:
-            merged_opts.compact_waste_percent is 100
-    if (has_key of [opts, "proof"]):
-        merged_opts.proof is 0
-        if opts.proof != 0:
-            merged_opts.proof is 1
-    return merged_opts
-
-# ------------------------------------------------------------
-# DRAT proof recording
-# ------------------------------------------------------------
-# On UNSAT the CDCL search *is* a resolution refutation: every learnt clause
-# is a RUP consequence of the clauses derived so far, and the run ends with
-# the empty clause. Emitting that sequence in DRAT lets an external checker
-# (drat-trim) verify an UNSAT answer, which is otherwise the one result this
-# solver reports that nothing can check -- a SAT answer self-verifies against
-# the model, an UNSAT answer does not.
-#
-# Additions only, no `d` deletion lines. Deletions are a checker-speed
-# optimization, never a soundness requirement: withholding them only leaves
-# the checker with a superset of our clauses, which can make a RUP check
-# succeed but never fail. A proof that always verifies beats a smaller one
-# that can spuriously fail.
-
-define proof_enabled(state) as:
-    if state == null:
-        return 0
-    if state.proof == null:
-        return 0
-    return 1
-
-define proof_add_clause(state, clause) as:
-    if (proof_enabled of state) == 0:
-        return null
-    for proof_lit in clause:
-        text_builder_append of [state.proof, proof_lit]
-        text_builder_append of [state.proof, " "]
-    text_builder_append_line of [state.proof, "0"]
-    return null
-
-define proof_add_empty(state) as:
-    # The empty clause is RUP wherever we conclude UNSAT: either unit
-    # propagation already conflicts at level 0, or conflict analysis derived
-    # it outright.
-    if (proof_enabled of state) == 0:
-        return null
-    text_builder_append_line of [state.proof, "0"]
-    return null
-
-define proof_text(state) as:
-    if (proof_enabled of state) == 0:
-        return null
-    return text_builder_to_string of state.proof
-
-define cdcl_restart(state, asg, stats) as:
-    if (len of state.trail_lim) == 0:
-        return 0
-
-    local root_mark is state.trail_lim[0]
-    local cancelled is (len of state.trail) - root_mark
-    cdcl_cancel_until of [state, asg, 0, stats]
-    state.conflicts_since_restart is 0
-    state.restart_index += 1
-    if state.restart_policy == "luby":
-        state.restart_budget is state.restart_first * (luby_value of state.restart_index)
-    else:
-        state.restart_budget is floor of (state.restart_budget * state.restart_growth)
-    if state.restart_budget < 1:
-        state.restart_budget is 1
-    stats.restarts += 1
-    stats.restart_cancels += cancelled
-    return 1
-
-define cdcl_maybe_restart(state, asg, stats) as:
-    if state.conflicts_since_restart >= state.restart_budget:
-        return cdcl_restart of [state, asg, stats]
-    return 0
-
-define enqueue_cdcl(asg, state, lit, reason_clause, level, stats, count_propagation) as:
-    local v is abs of lit
-    local wanted is 1
-    if lit < 0:
-        wanted is -1
-    if v >= (len of asg):
-        stats.conflicts += 1
-        state.conflict is reason_clause
-        return 0
-    if asg[v] == 0:
-        asg[v] is wanted
-        state.reason[v] is reason_clause
-        state.level[v] is level
-        save_phase_cdcl of [state, v, wanted, stats]
-        append of [state.trail, lit]
-        if count_propagation != 0:
-            stats.propagations += 1
-        return 1
-    if asg[v] == wanted:
-        return 1
-    stats.conflicts += 1
-    state.conflict is reason_clause
-    return 0
-
-define initial_learnt_limit(store, cdcl_opts) as:
-    # #86: MiniSat sizes the learnt DB against the PROBLEM --
-    # max_learnts = nClauses * learntsize_factor (1/3), grown geometrically.
-    # This solver used a literal 4 growing by +2 per reduce run, which is a
-    # constant independent of the instance: on a large formula it deletes
-    # roughly half of everything it learns for the first several thousand
-    # conflicts, so clause learning -- the thing that makes CDCL more than
-    # DPLL -- is close to disabled exactly where it matters most. It is also
-    # what pins peak_learnts at ~4 + 2 * reduce_runs, which made the "space"
-    # axis of --proof-bench a measurement of this policy rather than of the
-    # formula family.
-    local limit is cdcl_opts.learnt_limit_initial
-    if limit < 0:
-        limit is (clause_store_len of store) * cdcl_opts.learnt_limit_factor
-    if limit < cdcl_opts.learnt_limit_min:
-        limit is cdcl_opts.learnt_limit_min
-    return limit
-
-define build_cdcl_state(nvars, store, asg, stats, opts) as:
-    local cdcl_opts is cdcl_merge_options of opts
-    local state is {
-        "ok": 1,
-        "watches": make_watch_table of nvars,
-        "watch_a": [],
-        "watch_b": [],
-        "trail": [],
-        "qhead": 0,
-        "trail_lim": [],
-        "reason": int_vector_filled of [nvars + 1, -1],
-        "level": int_vector_filled of [nvars + 1, 0],
-        "activity": filled_list of [nvars + 1, 0],
-        "phase": int_vector_filled of [nvars + 1, cdcl_opts.phase_initial],
-        "phase_policy": cdcl_opts.phase_policy,
-        "phase_saving": cdcl_opts.phase_saving,
-        "phase_initial": cdcl_opts.phase_initial,
-        "int_vector_state": 1,
-        "bump_seen": int_vector_filled of [nvars + 1, 0],
-        "bump_generation": 0,
-        "var_inc": 1,
         "var_decay": 0.95,
-        "var_rescale_limit": cdcl_opts.var_rescale_limit,
-        "clause_learnt": [],
-        "clause_deleted": [],
-        "clause_activity": [],
-        "clause_lbd": [],
-        "clause_inc": 1,
-        "clause_decay": 0.999,
-        "clause_rescale_limit": cdcl_opts.clause_rescale_limit,
-        "clause_sort_key": cdcl_opts.clause_sort_key,
-        "learnt_limit": initial_learnt_limit of [store, cdcl_opts],
-        "learnt_limit_growth": cdcl_opts.learnt_limit_growth,
-        "learnt_limit_increment": cdcl_opts.learnt_limit_increment,
-        "restart_policy": cdcl_opts.restart_policy,
-        "restart_first": cdcl_opts.restart_first,
-        "restart_budget": cdcl_opts.restart_first,
-        "restart_growth": cdcl_opts.restart_growth,
-        "restart_index": 0,
-        "compact_policy": cdcl_opts.compact_policy,
-        "compact_min_deleted": cdcl_opts.compact_min_deleted,
-        "compact_waste_percent": cdcl_opts.compact_waste_percent,
-        "conflicts_since_restart": 0,
-        "order_heap": [],
-        "order_pos": int_vector_filled of [nvars + 1, -1],
-        "conflict": -1,
-        "proof": null
-    }
-    if cdcl_opts.proof != 0:
-        state.proof is text_builder_new of null
-
-    for ci in range of (clause_store_len of store):
-        local clause is clause_store_clause_counted of [store, ci, stats]
-        init_clause_metadata of [state, clause, 0, stats]
-        local clause_size is clause_store_size of [store, ci]
-        if clause_size == 0:
-            append of [state.watch_a, 0]
-            append of [state.watch_b, 0]
-            stats.conflicts += 1
-            state.conflict is ci
-            state.ok is 0
-            proof_add_empty of state
-        elif clause_size == 1:
-            append of [state.watch_a, 0]
-            append of [state.watch_b, 0]
-            if (enqueue_cdcl of [asg, state, clause_store_lit of [store, ci, 0], ci, 0, stats, 1]) == 0:
-                state.conflict is ci
-                state.ok is 0
-                proof_add_empty of state
-        else:
-            append of [state.watch_a, 0]
-            append of [state.watch_b, 1]
-            watch_add of [state.watches, clause_store_lit of [store, ci, 0], ci]
-            watch_add of [state.watches, clause_store_lit of [store, ci, 1], ci]
-
-    init_order_heap of [nvars, asg, state]
-    return state
-
-define run_watched_queue_cdcl(store, asg, state, stats) as:
-    local level is len of state.trail_lim
-    local store_lits is store.lits
-    local store_offsets is store.offsets
-    local store_sizes is store.sizes
-    local clause_deleted is state.clause_deleted
-    local watch_a is state.watch_a
-    local watch_b is state.watch_b
-    local watches is state.watches
-    local trail is state.trail
-    loop while state.qhead < (len of trail):
-        local p is trail[state.qhead]
-        state.qhead += 1
-        local false_lit is 0 - p
-        local wi is lit_encode of false_lit
-        local bucket is watches[wi]
-        # Compacted in place: `keep` trails the read position. A clause that
-        # moves its watch goes to a non-false literal's bucket, never this one.
-        local keep is 0
-
-        for pos in range of (len of bucket):
-            local ci is bucket[pos]
-            if clause_deleted[ci] != 0:
-                stats.deleted_watch_skips += 1
-                continue
-
-            local off is store_offsets[ci]
-            local wa is watch_a[ci]
-            local wb is watch_b[ci]
-
-            local false_pos is -1
-            local other_pos is -1
-            if store_lits[off + wa] == false_lit:
-                false_pos is wa
-                other_pos is wb
-            elif store_lits[off + wb] == false_lit:
-                false_pos is wb
-                other_pos is wa
-            else:
-                bucket[keep] is ci
-                keep += 1
-                continue
-
-            local other_lit is store_lits[off + other_pos]
-            local other_val is asg[abs of other_lit]
-            if other_lit < 0:
-                other_val is 0 - other_val
-            if other_val == 1:
-                bucket[keep] is ci
-                keep += 1
-                continue
-
-            local found is 0
-            local sz is store_sizes[ci]
-            for k in range of sz:
-                if k != false_pos and k != other_pos:
-                    local candidate is store_lits[off + k]
-                    local false_val is -1
-                    if candidate < 0:
-                        false_val is 1
-                    if asg[abs of candidate] != false_val:
-                        if watch_a[ci] == false_pos:
-                            watch_a[ci] is k
-                        else:
-                            watch_b[ci] is k
-                        watch_add of [watches, candidate, ci]
-                        found is 1
-                        break
-
-            if found == 0:
-                bucket[keep] is ci
-                keep += 1
-                if other_val == -1:
-                    stats.conflicts += 1
-                    state.conflict is ci
-                    close_watch_gap of [bucket, keep, pos + 1, state, stats]
-                    return 0
-                if (enqueue_cdcl of [asg, state, other_lit, ci, level, stats, 1]) == 0:
-                    state.conflict is ci
-                    close_watch_gap of [bucket, keep, pos + 1, state, stats]
-                    return 0
-
-        list_truncate of [bucket, keep]
-
-    return 1
-
-define cdcl_cancel_to(state, asg, mark, stats) as:
-    local i is (len of state.trail) - 1
-    loop while i >= mark:
-        local lit is state.trail[i]
-        local v is abs of lit
-        asg[v] is 0
-        state.reason[v] is -1
-        state.level[v] is 0
-        order_insert of [state, v, stats]
-        i -= 1
-
-    list_truncate of [state.trail, mark]
-    if state.qhead > mark:
-        state.qhead is mark
-    return null
-
-define cdcl_cancel_until(state, asg, level, stats) as:
-    if level >= (len of state.trail_lim):
-        return null
-    local mark is state.trail_lim[level]
-    cdcl_cancel_to of [state, asg, mark, stats]
-    list_truncate of [state.trail_lim, level]
-    return null
-
-define cdcl_push_level(state) as:
-    append of [state.trail_lim, len of state.trail]
-    return len of state.trail_lim
-
-define analyze_mark_store_clause(store, ci, pivot_var, state, level, seen, learnt_tail, stats) as:
-    local current_count is 0
-    local size is store.sizes[ci]
-    local off is store.offsets[ci]
-    local lits is store.lits
-    local state_level is state.level
-    if stats != null:
-        stats.analysis_store_scans += 1
-        stats.analysis_store_lits += size
-    for pos in range of size:
-        local lit is lits[off + pos]
-        local v is lit
-        if v < 0:
-            v is 0 - v
-        if v != pivot_var:
-            local lv is state_level[v]
-            if lv > 0:
-                if seen[v] == 0:
-                    seen[v] is 1
-                    if lv == level:
-                        current_count += 1
-                    else:
-                        append of [learnt_tail, lit]
-    return current_count
-
-define max_clause_level_except(clause, state, except_lit) as:
-    local max_level is 0
-    local except_var is abs of except_lit
-    for lit in clause:
-        local v is abs of lit
-        if v != except_var:
-            if state.level[v] > max_level:
-                max_level is state.level[v]
-    return max_level
-
-define analyze_conflict_cdcl(store, state, conflict_ci, stats) as:
-    local level is len of state.trail_lim
-    local seen is int_vector_filled of [len of state.level, 0]
-    local learnt_tail is []
-    local path_count is analyze_mark_store_clause of [store, conflict_ci, 0, state, level, seen, learnt_tail, stats]
-    local trail_idx is (len of state.trail) - 1
-    local assert_lit is 0
-
-    loop while path_count > 0:
-        local pivot_lit is 0
-        local pivot_var is 0
-        loop while trail_idx >= 0:
-            local trail_lit is state.trail[trail_idx]
-            trail_idx -= 1
-            local trail_var is abs of trail_lit
-            if seen[trail_var] != 0:
-                pivot_lit is trail_lit
-                pivot_var is trail_var
-                break
-
-        if pivot_var == 0:
-            break
-
-        seen[pivot_var] is 0
-        path_count -= 1
-        if path_count == 0:
-            assert_lit is 0 - pivot_lit
-            break
-
-        local reason_ci is state.reason[pivot_var]
-        if reason_ci < 0:
-            assert_lit is 0 - pivot_lit
-            break
-
-        path_count += analyze_mark_store_clause of [store, reason_ci, pivot_var, state, level, seen, learnt_tail, stats]
-        stats.resolutions += 1
-        if reason_ci >= 0 and reason_ci < (len of state.clause_learnt):
-            if state.clause_learnt[reason_ci] != 0:
-                local reason_clause is clause_store_clause of [store, reason_ci]
-                local new_lbd is clause_level_span of [reason_clause, state]
-                if new_lbd < state.clause_lbd[reason_ci]:
-                    state.clause_lbd[reason_ci] is new_lbd
-                    stats.lbd_improved += 1
-
-    local learnt is []
-    if assert_lit != 0:
-        append of [learnt, assert_lit]
-    for lit in learnt_tail:
-        append of [learnt, lit]
-    local backtrack is max_clause_level_except of [learnt, state, assert_lit]
-    if stats != null:
-        stats.analysis_native_learnts += 1
-    return {
-        "clause": learnt,
-        "assert_lit": assert_lit,
-        "backtrack": backtrack,
-        "seen": seen
+        # "glue" deletes the worse half of the unused learnt clauses after
+        # reduce_first conflicts, then at intervals that grow by reduce_step.
+        # "none" only deletes clauses that fixed variables satisfy for good.
+        "reduce_policy": "glue",
+        "reduce_first": 2000,
+        "reduce_step": 300,
+        # Record a DRAT refutation, with or without deletion lines.
+        "proof": false,
+        "proof_deletions": true
     }
 
-define lit_redundant(lit, seen, state, store, stats) as:
-    local stack is [lit]
-    local checked is []
-    local store_lits is store.lits
-    local store_offsets is store.offsets
-    local store_sizes is store.sizes
-    local state_reason is state.reason
-    local state_level is state.level
-    loop while (len of stack) > 0:
-        local check_lit is stack[(len of stack) - 1]
-        list_truncate of [stack, (len of stack) - 1]
-        local v is check_lit
-        if v < 0:
-            v is 0 - v
-        local reason_ci is state_reason[v]
-        if reason_ci < 0:
-            for j in range of (len of checked):
-                seen[checked[j]] is 0
-            return 0
-        stats.minimize_steps += 1
-        local rsize is store_sizes[reason_ci]
-        local roff is store_offsets[reason_ci]
-        for k in range of rsize:
-            local rlit is store_lits[roff + k]
-            local rv is rlit
-            if rv < 0:
-                rv is 0 - rv
-            if rv == v:
-                continue
-            if state_level[rv] == 0:
-                continue
-            if seen[rv] == 1:
-                continue
-            if state_reason[rv] < 0:
-                for j in range of (len of checked):
-                    seen[checked[j]] is 0
-                return 0
-            seen[rv] is 1
-            append of [checked, rv]
-            append of [stack, rlit]
-    return 1
+define _cdcl_choice(options, name, allowed) as:
+    for choice in allowed:
+        if options[name] == choice:
+            return null
+    _cdcl_fail of f"option {name} must be one of {join of [allowed, ", "]}; got {_cdcl_named of options[name]}"
 
-define minimize_clause(clause, seen, state, store, stats) as:
-    local minimized is [clause[0]]
-    for i in range of (len of clause):
-        if i == 0:
-            continue
-        local lit is clause[i]
-        stats.minimize_checks += 1
-        if (lit_redundant of [lit, seen, state, store, stats]) != 0:
-            stats.minimize_removed += 1
-            seen[abs of lit] is 0
-        else:
-            append of [minimized, lit]
-    return minimized
+define _cdcl_number(options, name, low, high) as:
+    local value is options[name]
+    if (type of value) != "num":
+        _cdcl_fail of f"option {name} must be a number; got {_cdcl_named of value}"
+    if not (value >= low and value <= high):
+        _cdcl_fail of f"option {name} must be between {low} and {high}; got {value}"
 
-define add_cdcl_clause(store, state, clause, learnt, stats) as:
-    local ci is clause_store_add_clause of [store, clause]
-    if learnt != 0:
-        proof_add_clause of [state, clause]
-    init_clause_metadata of [state, clause, learnt, stats]
-    state.clause_lbd[ci] is clause_level_span of [clause, state]
-    if (len of clause) == 0:
-        append of [state.watch_a, 0]
-        append of [state.watch_b, 0]
-        state.conflict is ci
-    elif (len of clause) == 1:
-        append of [state.watch_a, 0]
-        append of [state.watch_b, 0]
-    else:
-        append of [state.watch_a, 0]
-        append of [state.watch_b, 1]
-        watch_add of [state.watches, clause[0], ci]
-        watch_add of [state.watches, clause[1], ci]
-    return ci
+define _cdcl_flag(options, name) as:
+    local value is options[name]
+    local kind is type of value
+    if kind != "bool" and not (kind == "num" and (value == 0 or value == 1)):
+        _cdcl_fail of f"option {name} must be true or false; got {_cdcl_named of value}"
 
-define cdcl_result(status, model, stats, state) as:
-    local active is 0
-    local restart_policy is ""
-    local restart_budget is 0
-    local restart_index is 0
-    local phase_policy is ""
-    local compact_policy is ""
-    local compact_min_deleted is 0
-    local compact_waste_percent is 0
-    local pending_deleted is 0
-    local int_vector_state is 0
-    local learnt_limit is 0
-    if state != null:
-        active is count_active_learnts of state
-        learnt_limit is state.learnt_limit
-        restart_policy is state.restart_policy
-        restart_budget is state.restart_budget
-        restart_index is state.restart_index
-        phase_policy is state.phase_policy
-        compact_policy is state.compact_policy
-        compact_min_deleted is state.compact_min_deleted
-        compact_waste_percent is state.compact_waste_percent
-        pending_deleted is count_deleted_clauses of state
-        int_vector_state is state.int_vector_state
+define _cdcl_read_options(given) as:
+    local options is cdcl_default_options of null
+    if given != null:
+        if (type of given) != "dict":
+            _cdcl_fail of f"the options must be a dict; got {_cdcl_named of given}"
+        for name in keys of given:
+            if not (has_key of [options, name]):
+                _cdcl_fail of f"unknown option {name}"
+            options[name] is given[name]
+    _cdcl_choice of [options, "restart_policy", ["ema", "luby", "geometric", "none"]]
+    _cdcl_choice of [options, "phase_policy", ["saved", "positive", "negative", "saved_negative"]]
+    _cdcl_choice of [options, "reduce_policy", ["glue", "none"]]
+    _cdcl_number of [options, "restart_first", 1, 1000000000]
+    _cdcl_number of [options, "restart_growth", 1, 1000]
+    _cdcl_number of [options, "restart_margin", 1, 1000]
+    _cdcl_number of [options, "var_decay", 0.5, 0.999]
+    _cdcl_number of [options, "reduce_first", 1, 1000000000]
+    # a search ends because these intervals grow without limit
+    _cdcl_number of [options, "reduce_step", 1, 1000000000]
+    _cdcl_flag of [options, "proof"]
+    _cdcl_flag of [options, "proof_deletions"]
+    return options
+
+# ---- Sessions ----
+
+define _cdcl_empty_stats() as:
     return {
-        "status": status,
-        "model": model,
-        "decisions": stats.decisions,
-        "propagations": stats.propagations,
-        "conflicts": stats.conflicts,
-        "learnts": stats.learnts,
-        "backjumps": stats.backjumps,
-        "resolutions": stats.resolutions,
-        "activity_bumps": stats.activity_bumps,
-        "var_rescales": stats.var_rescales,
-        "learnt_limit": learnt_limit,
-        "clause_rescales": stats.clause_rescales,
-        "activity_decays": stats.activity_decays,
-        "order_pops": stats.order_pops,
-        "order_inserts": stats.order_inserts,
-        "order_skips": stats.order_skips,
-        "clause_allocs": stats.clause_allocs,
-        "learnt_allocs": stats.learnt_allocs,
-        "learnt_literals": stats.learnt_literals,
-        "store_clause_copies": stats.store_clause_copies,
-        "store_clause_copy_lits": stats.store_clause_copy_lits,
-        "analysis_rebuilds": stats.analysis_rebuilds,
-        "analysis_rebuild_lits": stats.analysis_rebuild_lits,
-        "analysis_store_scans": stats.analysis_store_scans,
-        "analysis_store_lits": stats.analysis_store_lits,
-        "analysis_native_learnts": stats.analysis_native_learnts,
-        "clause_activity_bumps": stats.clause_activity_bumps,
-        "clause_activity_decays": stats.clause_activity_decays,
-        "reduce_runs": stats.reduce_runs,
-        "reduce_scans": stats.reduce_scans,
-        "reduce_candidates": stats.reduce_candidates,
-        "reduce_order_bound": stats.reduce_order_bound,
-        "learnt_deleted": stats.learnt_deleted,
-        "learnt_kept_locked": stats.learnt_kept_locked,
-        "deleted_watch_skips": stats.deleted_watch_skips,
-        "active_learnts": active,
-        "compact_runs": stats.compact_runs,
-        "compact_checks": stats.compact_checks,
-        "compact_deferred": stats.compact_deferred,
-        "compact_pending_deleted": pending_deleted,
-        "compact_removed": stats.compact_removed,
-        "compact_kept": stats.compact_kept,
-        "compact_clause_copies": stats.compact_clause_copies,
-        "compact_clause_lits": stats.compact_clause_lits,
-        "watch_rebuilds": stats.watch_rebuilds,
-        "compact_replays": stats.compact_replays,
-        "restarts": stats.restarts,
-        "restart_cancels": stats.restart_cancels,
-        "restart_policy": restart_policy,
-        "restart_budget": restart_budget,
-        "restart_index": restart_index,
-        "compact_policy": compact_policy,
-        "compact_min_deleted": compact_min_deleted,
-        "compact_waste_percent": compact_waste_percent,
-        "int_vector_state": int_vector_state,
-        "phase_policy": phase_policy,
-        "phase_saves": stats.phase_saves,
-        "phase_flips": stats.phase_flips,
-        "phase_pos_decisions": stats.phase_pos_decisions,
-        "phase_neg_decisions": stats.phase_neg_decisions,
-        "minimize_checks": stats.minimize_checks,
-        "minimize_removed": stats.minimize_removed,
-        "minimize_steps": stats.minimize_steps,
-        "lbd_kept_glue": stats.lbd_kept_glue,
-        "lbd_improved": stats.lbd_improved,
-        "peak_learnts": stats.peak_learnts,
-        "max_level": stats.max_level,
-        "proof": proof_text of state
-    }
-
-define cdcl_empty_stats() as:
-    return {
-        # The proof-shape triple: refutation size (resolutions/learnt_literals),
-        # clause space (peak_learnts), and depth (max_level). Size is already
-        # counted below; these two are the axes --proof-bench needs and are the
-        # ones a size-only view hides.
-        "peak_learnts": 0,
-        "max_level": 0,
         "decisions": 0,
+        # literals taken from the queue, as MiniSat counts them
         "propagations": 0,
         "conflicts": 0,
-        "learnts": 0,
-        "backjumps": 0,
-        "resolutions": 0,
-        "activity_bumps": 0,
-        "activity_decays": 0,
-        "var_rescales": 0,
-        "clause_rescales": 0,
-        "learnt_limit": 0,
-        "order_pops": 0,
-        "order_inserts": 0,
-        "order_skips": 0,
-        "clause_allocs": 0,
-        "learnt_allocs": 0,
-        "learnt_literals": 0,
-        "store_clause_copies": 0,
-        "store_clause_copy_lits": 0,
-        "analysis_rebuilds": 0,
-        "analysis_rebuild_lits": 0,
-        "analysis_store_scans": 0,
-        "analysis_store_lits": 0,
-        "analysis_native_learnts": 0,
-        "clause_activity_bumps": 0,
-        "clause_activity_decays": 0,
-        "reduce_runs": 0,
-        "reduce_scans": 0,
-        "reduce_candidates": 0,
-        "reduce_order_bound": 0,
-        "learnt_deleted": 0,
-        "learnt_kept_locked": 0,
-        "deleted_watch_skips": 0,
-        "active_learnts": 0,
-        "compact_runs": 0,
-        "compact_checks": 0,
-        "compact_deferred": 0,
-        "compact_pending_deleted": 0,
-        "compact_removed": 0,
-        "compact_kept": 0,
-        "compact_clause_copies": 0,
-        "compact_clause_lits": 0,
-        "watch_rebuilds": 0,
-        "compact_replays": 0,
         "restarts": 0,
-        "restart_cancels": 0,
-        "phase_saves": 0,
-        "phase_flips": 0,
-        "phase_pos_decisions": 0,
-        "phase_neg_decisions": 0,
-        "minimize_checks": 0,
-        "minimize_removed": 0,
-        "minimize_steps": 0,
-        "lbd_kept_glue": 0,
-        "lbd_improved": 0
+        # learnt clauses ever, units included, and their literals
+        "learnts": 0,
+        "learnt_literals": 0,
+        "minimized_literals": 0,
+        # clauses resolved with a conflict to derive a learnt clause, not
+        # counting the ones that minimization needs
+        "resolutions": 0,
+        "active_learnts": 0,
+        "peak_learnts": 0,
+        # the deepest decision level, not the depth of a refutation
+        "max_level": 0,
+        "reductions": 0,
+        "learnts_deleted": 0,
+        "fixed": 0
     }
 
-define solve_cnf_cdcl(nvars, input_clauses) as:
-    return solve_cnf_cdcl_with_options of [nvars, input_clauses, null]
+define _cdcl_new(nvars, given) as:
+    local options is _cdcl_read_options of given
+    if (type of nvars) != "num":
+        _cdcl_fail of f"the variable count must be a number; got {_cdcl_named of nvars}"
+    if nvars < 0 or (nvars % 1) != 0:
+        _cdcl_fail of f"the variable count must be a whole number; got {nvars}"
+    local most is (floor of (_CDCL_MAX_CELLS / 2)) - 1
+    if nvars > most:
+        _cdcl_fail of f"{nvars} variables; at most {most} are supported"
+    local nlits is 2 * nvars + 2
+    local n is nvars + 0.0
 
-define cdcl_begin(nvars, input_clauses, opts) as:
-    # Budgeted-solve session (MiniSat's solve_limited shape). All solver
-    # state lives in the returned session so cdcl_step can resume across
-    # calls — a cooperative host (the EigenOS desktop) runs a bounded
-    # slice per scheduler turn instead of blocking on a full solve.
-    # status is "RUNNING" until the solve decides; model is set on SAT.
-    local store is clause_store_from_clauses of input_clauses
-    local stats is cdcl_empty_stats of null
-    local asg is make_assignment of nvars
-    local state is build_cdcl_state of [nvars, store, asg, stats, opts]
-    local status is "RUNNING"
-    if state.ok == 0:
-        status is "UNSAT"
-    return {
+    local val is buffer of nlits
+    local neg is buffer of nlits
+    local vof is buffer of nlits
+    local phase is buffer of (nvars + 1)
+    local first_value is 0.0
+    if options.phase_policy == "negative" or options.phase_policy == "saved_negative":
+        first_value is 1.0
+    local v is 1.0
+    local p is 2.0
+    loop while v <= n:
+        neg[p] is p + 1.0
+        neg[p + 1.0] is p
+        vof[p] is v
+        vof[p + 1.0] is v
+        phase[v] is p + first_value
+        v is v + 1.0
+        p is p + 2.0
+
+    # parent of each heap index: 2h and 2h+1 have parent h, and 1 has none
+    local par is buffer of (nvars + 2)
+    v is 1.0
+    p is 2.0
+    loop while p <= n:
+        par[p] is v
+        if p < n:
+            par[p + 1.0] is v
+        p is p + 2.0
+        v is v + 1.0
+
+    local save_phase is 0.0
+    if options.phase_policy == "saved" or options.phase_policy == "saved_negative":
+        save_phase is 1.0
+
+    local s is {
+        "status": "RUNNING",
+        "stats": _cdcl_empty_stats of null,
+        "options": options,
         "nvars": nvars,
-        "store": store,
-        "stats": stats,
-        "asg": asg,
-        "state": state,
-        "status": status,
-        "model": null
+        # 0 once the clauses alone are refuted, whatever is assumed
+        "ok": 1,
+        "why_unknown": "",
+        "val": val,
+        "neg": neg,
+        "vof": vof,
+        "head": buffer of nlits,
+        "level": buffer of (nvars + 1),
+        "reason": buffer of (nvars + 1),
+        "tpos": buffer of (nvars + 1),
+        "phase": phase,
+        "save_phase": save_phase,
+        "nxt": buffer of 1024,
+        "olit": buffer of 1024,
+        "mate": buffer of 1024,
+        "rest": buffer of 1024,
+        "node_cells": 1024,
+        # node 0 means "none" and nodes come in pairs, so the first is 2
+        "nodes": 2.0,
+        "arena": buffer of 4096,
+        "arena_cells": 4096,
+        "top": _CDCL_LEARNT_TAIL + 1.0,
+        # trail[0 .. tail-1]; literals before qhead have been propagated.
+        # tlim[l] is the trail length when level l+1 was opened.
+        "trail": buffer of (nvars + 1),
+        "tlim": buffer of (nvars + 2),
+        "qhead": 0.0,
+        "tail": 0.0,
+        "lvl": 0.0,
+        # EVSIDS: a max-heap of unassigned variables by activity
+        "act": buffer of (nvars + 1),
+        "inc": 1.0,
+        "inc_growth": 1.0 / options.var_decay,
+        "heap": buffer of (nvars + 2),
+        "hpos": buffer of (nvars + 1),
+        "hsize": 0.0,
+        "par": par,
+        # conflict analysis: the learnt clause, then scratch space
+        "learnt": buffer of (nvars + 2),
+        "nlearnt": 0.0,
+        "glue": 0.0,
+        "back": 0.0,
+        "seen": buffer of (nvars + 1),
+        "clear": buffer of (nvars + 2),
+        "nclear": 0.0,
+        "path_var": buffer of (nvars + 2),
+        "path_pos": buffer of (nvars + 2),
+        "lstamp": buffer of (nvars + 2),
+        "lfirst": buffer of (nvars + 2),
+        "stamp": 0.0,
+        "mark": buffer of nlits,
+        "mark_stamp": 0.0,
+        # restarts and clause deletion
+        "since_restart": 0,
+        "restart_budget": options.restart_first,
+        "luby_index": 0,
+        "fast": 0.0,
+        "slow": 0.0,
+        "slow_rate": 1.0,
+        "next_reduce": options.reduce_first,
+        # assumptions are decided first, one level each
+        "assumed": [],
+        "core": [],
+        # counters kept as floats by the hot functions; _cdcl_sync copies them
+        "f_props": 0.0,
+        "f_resolved": 0.0,
+        "f_learnt_lits": 0.0,
+        "f_minimized": 0.0,
+        "proof": null,
+        # for each literal, 0 or its place in proof_names
+        "proof_slot": null,
+        "proof_names": [""],
+        "proof_fixed": 0.0
     }
+    s.arena[_CDCL_LEARNT_TAIL - 2.0] is 1.0
+    if options.proof:
+        s.proof is text_builder_new of null
+        s.proof_slot is buffer of (2 * nvars + 2)
+    return s
 
+define cdcl_begin(nvars, clauses, options is null) as:
+    local s is _cdcl_new of [nvars, options]
+    local lits is clauses
+    if (type of clauses) == "list":
+        lits is _cdcl_flatten of clauses
+    elif (type of clauses) != "buffer":
+        _cdcl_fail of "the clauses must be a list of lists, or a buffer"
+    if (_cdcl_fits of [s, len of lits]) == 0:
+        _cdcl_full of (len of lits)
+    _cdcl_load of [s, lits]
+    return s
+
+# One buffer of literals with a 0 after each clause.
+define _cdcl_flatten(clauses) as:
+    local flat is []
+    local index is 0
+    for clause in clauses:
+        if (type of clause) != "list":
+            _cdcl_fail of f"clause {index} must be a list of literals; got {_cdcl_named of clause}"
+        for x in clause:
+            if (type of x) != "num" or (x % 1) != 0:
+                _cdcl_fail of f"clause {index} has {_cdcl_named of x}, which is not a literal"
+            if x == 0:
+                _cdcl_fail of f"clause {index} has literal 0"
+            append of [flat, x]
+        append of [flat, 0]
+        index += 1
+    return buf_from_list of flat
+
+# Make room for clauses that take `count` literals and ends. Learnt clauses
+# give way if they must. Returns 0 if there is no room even so. Only called at
+# level 0.
+define _cdcl_fits(s, count) as:
+    # a clause that is stored has two literals and a 0 or more
+    local nodes is 2.0 * (floor of (count / 3))
+    if (_cdcl_reserve of [s, s.nodes + nodes, s.top + count + 4.0]) == 1:
+        return 1
+    _cdcl_make_room of s
+    return _cdcl_reserve of [s, s.nodes + nodes, s.top + count + 4.0]
+
+define _cdcl_full(count) as:
+    _cdcl_fail of f"no room for {count} more literals and clause ends in the {_CDCL_MAX_CELLS} cells of clause storage"
+
+# Add clauses that fit: check every literal, leave out repeated literals,
+# literals false at level 0 and clauses that are always true, and put new
+# variables in the decision heap. Only called at level 0. A unit clause goes
+# on the trail for the next propagation.
+define _cdcl_load(s, lits) as:
+    local count is (len of lits) + 0.0
+    local n is s.nvars + 0.0
+    local val is s.val
+    local vof is s.vof
+    local head is s.head
+    local nxt is s.nxt
+    local olit is s.olit
+    local mate is s.mate
+    local rest is s.rest
+    local ar is s.arena
+    local mark is s.mark
+    local stamp is s.mark_stamp + 1.0
+    local heap is s.heap
+    local hpos is s.hpos
+    local hsize is s.hsize
+    local a is s.nodes
+    local b is 0.0
+    # literals after the second go straight to the arena, at k
+    local top is s.top
+    local k is top + 2.0
+    local size is 0.0
+    local satisfied is 0.0
+    local refuted is 0.0
+    local bad is 0.0
+    local index is 0
+    local i is 0.0
+    local x is 0.0
+    local p is 0.0
+    local q is 0.0
+    local v is 0.0
+    local l0 is 0.0
+    local l1 is 0.0
+    loop while i < count:
+        x is lits[i]
+        i is i + 1.0
+        if x == 0.0:
+            if satisfied == 0.0:
+                if size > 1.0:
+                    b is a + 1.0
+                    olit[a] is l1
+                    olit[b] is l0
+                    mate[a] is b
+                    mate[b] is a
+                    nxt[a] is head[l0]
+                    head[l0] is a
+                    nxt[b] is head[l1]
+                    head[l1] is b
+                    if size > 2.0:
+                        ar[top] is 0.0
+                        ar[top + 1.0] is 0.0
+                        ar[k] is 0.0
+                        rest[a] is top + 2.0
+                        rest[b] is top + 2.0
+                        top is k + 1.0
+                    else:
+                        rest[a] is _CDCL_NO_TAIL
+                        rest[b] is _CDCL_NO_TAIL
+                    a is a + 2.0
+                elif size > 0.0:
+                    _cdcl_assign of [s, l0, 0.0]
+                else:
+                    refuted is 1.0
+            k is top + 2.0
+            size is 0.0
+            satisfied is 0.0
+            stamp is stamp + 1.0
+            index is index + 1
+        else:
+            if x > 0.0:
+                p is x + x
+                q is p + 1.0
+            else:
+                p is 1.0 - (x + x)
+                q is p - 1.0
+                x is 0.0 - x
+            if x > n:
+                bad is 1.0
+            elif vof[p] != x:
+                bad is 1.0
+            elif val[p] > 0.0 or mark[q] == stamp:
+                satisfied is 1.0
+            elif val[p] == 0.0 and mark[p] != stamp:
+                mark[p] is stamp
+                if size > 1.0:
+                    ar[k] is p
+                    k is k + 1.0
+                elif size > 0.0:
+                    l1 is p
+                else:
+                    l0 is p
+                size is size + 1.0
+                if hpos[x] == 0.0:
+                    hsize is hsize + 1.0
+                    heap[hsize] is x
+                    hpos[x] is hsize
+            if bad > 0.0:
+                x is lits[i - 1.0]
+                if x % 1 == 0:
+                    x is floor of x
+                _cdcl_fail of f"clause {index} has literal {x}, outside 1..{s.nvars}"
+    if count > 0.0:
+        if lits[count - 1.0] != 0.0:
+            _cdcl_fail of "the last clause does not end with 0"
+    s.nodes is a
+    s.top is top
+    s.mark_stamp is stamp
+    s.hsize is hsize
+    if refuted > 0.0:
+        _cdcl_refuted of s
+    return null
+
+# Room for `need` cells in a buffer of `cells`: the new size, or 0 when that
+# is more than a buffer can hold.
+define _cdcl_room(cells, need) as:
+    if need > _CDCL_MAX_CELLS:
+        return 0
+    local size is cells
+    loop while size < need:
+        size is size * 2
+    if size > _CDCL_MAX_CELLS:
+        return _CDCL_MAX_CELLS
+    return size
+
+define _cdcl_grown(old, cells) as:
+    local grown is buffer of cells
+    buf_copy of [old, 0, grown, 0, len of old]
+    return grown
+
+# Make room for clause nodes and arena cells up to these counts. Returns 0
+# when that is more than a buffer can hold.
+define _cdcl_reserve(s, nodes, top) as:
+    if nodes > s.node_cells:
+        local cells is _cdcl_room of [s.node_cells, nodes]
+        if cells == 0:
+            return 0
+        s.nxt is _cdcl_grown of [s.nxt, cells]
+        s.olit is _cdcl_grown of [s.olit, cells]
+        s.mate is _cdcl_grown of [s.mate, cells]
+        s.rest is _cdcl_grown of [s.rest, cells]
+        s.node_cells is cells
+    if top > s.arena_cells:
+        local cells is _cdcl_room of [s.arena_cells, top]
+        if cells == 0:
+            return 0
+        s.arena is _cdcl_grown of [s.arena, cells]
+        s.arena_cells is cells
+    return 1
+
+# The same for one more clause of this size.
+define _cdcl_reserve_for(s, size) as:
+    return _cdcl_reserve of [s, s.nodes + 2.0, s.top + size + 3.0]
+
+# Attach s.learnt[0 .. size-1], size >= 2, watching the first two literals.
+# Returns the node whose olit is learnt[0], or 0 when storage is full.
+define _cdcl_attach(s, size, glue) as:
+    if (_cdcl_reserve_for of [s, size]) == 0:
+        return 0
+    local lits is s.learnt
+    local head is s.head
+    local nxt is s.nxt
+    local olit is s.olit
+    local mate is s.mate
+    local rest is s.rest
+    local ar is s.arena
+    local a is s.nodes
+    local b is a + 1.0
+    s.nodes is a + 2.0
+    local l0 is lits[0]
+    local l1 is lits[1]
+    olit[a] is l1
+    olit[b] is l0
+    mate[a] is b
+    mate[b] is a
+    nxt[a] is head[l0]
+    head[l0] is a
+    nxt[b] is head[l1]
+    head[l1] is b
+    if size == 2.0:
+        rest[a] is _CDCL_LEARNT_TAIL
+        rest[b] is _CDCL_LEARNT_TAIL
+        return b
+    local k is s.top
+    ar[k] is glue
+    ar[k + 1.0] is 0.0
+    k is k + 2.0
+    rest[a] is k
+    rest[b] is k
+    local i is 2.0
+    loop while i < size:
+        ar[k] is lits[i]
+        k is k + 1.0
+        i is i + 1.0
+    ar[k] is 0.0
+    s.top is k + 1.0
+    return b
+
+# Make literal p true at the current level because of node w.
+define _cdcl_assign(s, p, w) as:
+    local v is s.vof[p]
+    local tail is s.tail
+    s.val[p] is 1.0
+    s.val[s.neg[p]] is -1.0
+    s.level[v] is s.lvl
+    s.reason[v] is w
+    s.tpos[v] is tail
+    s.trail[tail] is p
+    s.tail is tail + 1.0
+    return null
+
+# ---- Search ----
+
+# Propagate everything on the trail. Returns 0, or the node of a clause whose
+# literals are all false.
+define _cdcl_propagate(s) as:
+    local val is s.val
+    local neg is s.neg
+    local vof is s.vof
+    local head is s.head
+    local nxt is s.nxt
+    local olit is s.olit
+    local mate is s.mate
+    local rest is s.rest
+    local ar is s.arena
+    local level is s.level
+    local reason is s.reason
+    local tpos is s.tpos
+    local trail is s.trail
+    local lvl is s.lvl
+    local qhead is s.qhead
+    local tail is s.tail
+    local start is qhead
+    local dropped is 0.0
+    local conflict is 0.0
+    local gone is 0.0
+    local w is 0.0
+    local prev is 0.0
+    local after is 0.0
+    local o is 0.0
+    local k is 0.0
+    local x is 0.0
+    local v is 0.0
+    loop while qhead < tail:
+        gone is neg[trail[qhead]]
+        qhead is qhead + 1.0
+        prev is 0.0
+        w is head[gone]
+        loop while w > 0.0:
+            o is olit[w]
+            if val[o] > 0.0:
+                prev is w
+                w is nxt[w]
+            else:
+                # look for another literal to watch; the 0 at the end stops it
+                k is rest[w]
+                x is ar[k]
+                if val[x] < 0.0:
+                    k is k + 1.0
+                    x is ar[k]
+                    loop while val[x] < 0.0:
+                        k is k + 1.0
+                        x is ar[k]
+                    if k - rest[w] > 64.0 and x > 0.0:
+                        _cdcl_turn of [ar, rest[w], k]
+                after is nxt[w]
+                if x > 0.0:
+                    # swap it with the false literal and move w to its list
+                    ar[k] is gone
+                    olit[mate[w]] is x
+                    if prev > 0.0:
+                        nxt[prev] is after
+                    else:
+                        head[gone] is after
+                    nxt[w] is head[x]
+                    head[x] is w
+                    w is after
+                elif val[o] == 0.0:
+                    val[o] is 1.0
+                    val[neg[o]] is -1.0
+                    v is vof[o]
+                    level[v] is lvl
+                    reason[v] is w
+                    tpos[v] is tail
+                    trail[tail] is o
+                    tail is tail + 1.0
+                    prev is w
+                    w is after
+                else:
+                    conflict is w
+                    w is 0.0
+                    dropped is tail - qhead
+                    qhead is tail
+    s.qhead is qhead
+    s.tail is tail
+    s.f_props is s.f_props + (qhead - start - dropped)
+    return conflict
+
+# A long scan found nothing but false literals from `front` up to k. Swap them
+# with the literals after k, as far as there are any. Otherwise a clause of
+# thousands of literals would be read from its start again each time that the
+# next one becomes false.
+define _cdcl_turn(ar, front, k) as:
+    local next is k + 1.0
+    loop while front < k and ar[next] != 0.0:
+        local literal is ar[front]
+        ar[front] is ar[next]
+        ar[next] is literal
+        front is front + 1.0
+        next is next + 1.0
+
+# Derive the first-UIP clause from a conflict. It is left in s.learnt with the
+# asserting literal first; s.clear lists every variable that was marked.
+define _cdcl_analyze(s, conflict) as:
+    local vof is s.vof
+    local olit is s.olit
+    local mate is s.mate
+    local rest is s.rest
+    local ar is s.arena
+    local level is s.level
+    local reason is s.reason
+    local trail is s.trail
+    local seen is s.seen
+    local lits is s.learnt
+    local clear is s.clear
+    local lvl is s.lvl
+    local at is s.tail
+    local size is 1.0
+    local resolved is 0.0
+    # Both watched literals of a conflicting clause are false at this level:
+    # an older false one would have made the other true. One starts the count
+    # of marked variables of this level still on the trail.
+    local w is conflict
+    local v is vof[olit[w]]
+    local open is 1.0
+    local nclear is 1.0
+    local x is 0.0
+    local k is 0.0
+    seen[v] is 1.0
+    clear[0] is v
+    loop while open > 0.0:
+        k is rest[w]
+        if ar[k - 2.0] > 0.0:
+            ar[k - 1.0] is 2.0
+        x is olit[mate[w]]
+        loop while x > 0.0:
+            v is vof[x]
+            if seen[v] == 0.0:
+                if level[v] > 0.0:
+                    seen[v] is 1.0
+                    clear[nclear] is v
+                    nclear is nclear + 1.0
+                    if level[v] == lvl:
+                        open is open + 1.0
+                    else:
+                        lits[size] is x
+                        size is size + 1.0
+            x is ar[k]
+            k is k + 1.0
+        at is at - 1.0
+        loop while seen[vof[trail[at]]] == 0.0:
+            at is at - 1.0
+        x is trail[at]
+        w is reason[vof[x]]
+        open is open - 1.0
+        resolved is resolved + 1.0
+    lits[0] is s.neg[x]
+    s.nlearnt is size
+    s.nclear is nclear
+    s.f_resolved is s.f_resolved + (resolved - 1.0)
+    return null
+
+# Raise the activity of every variable the analysis marked.
+define _cdcl_bump(s) as:
+    local clear is s.clear
+    local n is s.nclear
+    local act is s.act
+    local hpos is s.hpos
+    local heap is s.heap
+    local par is s.par
+    local inc is s.inc
+    local huge is 0.0
+    local i is 0.0
+    local v is 0.0
+    local a is 0.0
+    local h is 0.0
+    local q is 0.0
+    local u is 0.0
+    loop while i < n:
+        v is clear[i]
+        a is act[v] + inc
+        act[v] is a
+        if a > 1e100:
+            huge is 1.0
+        h is hpos[v]
+        if h > 0.0:
+            q is par[h]
+            loop while q > 0.0:
+                u is heap[q]
+                if act[u] < a:
+                    heap[h] is u
+                    hpos[u] is h
+                    h is q
+                    q is par[h]
+                else:
+                    q is 0.0
+            heap[h] is v
+            hpos[v] is h
+        i is i + 1.0
+    s.inc is inc * s.inc_growth
+    if huge > 0.0:
+        _cdcl_rescale of s
+    return null
+
+define _cdcl_rescale(s) as:
+    local act is s.act
+    local n is s.nvars
+    local v is 1
+    loop while v <= n:
+        act[v] is act[v] * 1e-100
+        v += 1
+    s.inc is s.inc * 1e-100
+    return null
+
+# Drop every literal of the learnt clause that the others imply, then set the
+# glue and the backjump level and put a literal of that level second.
+#
+# A literal is implied when each literal of its reason is in the clause, fixed
+# at level 0, or itself implied: a depth-first search over reasons. Two marks
+# make each variable cost at most one visit per conflict: 2.0 for implied and
+# 3.0 for not implied. A reason only holds older literals, so nothing that is
+# older than the clause's first literal of its level can be implied.
+define _cdcl_minimize(s) as:
+    local vof is s.vof
+    local olit is s.olit
+    local mate is s.mate
+    local rest is s.rest
+    local ar is s.arena
+    local level is s.level
+    local reason is s.reason
+    local tpos is s.tpos
+    local seen is s.seen
+    local lits is s.learnt
+    local clear is s.clear
+    local path_var is s.path_var
+    local path_pos is s.path_pos
+    local lstamp is s.lstamp
+    local lfirst is s.lfirst
+    local size is s.nlearnt
+    local nclear is s.nclear
+    local stamp is s.stamp + 1.0
+    s.stamp is stamp
+    local glue is 1.0
+    local i is 1.0
+    local j is 1.0
+    local x is 0.0
+    local v is 0.0
+    local l is 0.0
+    local y is 0.0
+    local t is 0.0
+    local w is 0.0
+    local k is 0.0
+    local mark is 0.0
+    local depth is 0.0
+    local state is 0.0
+    loop while i < size:
+        v is vof[lits[i]]
+        l is level[v]
+        if lstamp[l] < stamp:
+            lstamp[l] is stamp
+            lfirst[l] is tpos[v]
+            glue is glue + 1.0
+        elif tpos[v] < lfirst[l]:
+            lfirst[l] is tpos[v]
+        i is i + 1.0
+    i is 1.0
+    loop while i < size:
+        x is lits[i]
+        v is vof[x]
+        # state: 1 searching, 2 implied, 0 not implied
+        state is 0.0
+        if reason[v] > 0.0:
+            if tpos[v] > lfirst[level[v]]:
+                state is 1.0
+                depth is 0.0
+                w is reason[v]
+                k is rest[w]
+                y is olit[mate[w]]
+        loop while state == 1.0:
+            if y > 0.0:
+                t is vof[y]
+                mark is seen[t]
+                l is level[t]
+                if mark == 0.0 and l > 0.0:
+                    if reason[t] > 0.0 and lstamp[l] == stamp and tpos[t] > lfirst[l]:
+                        path_var[depth] is v
+                        path_pos[depth] is k
+                        depth is depth + 1.0
+                        v is t
+                        w is reason[t]
+                        k is rest[w]
+                        y is olit[mate[w]]
+                    else:
+                        seen[t] is 3.0
+                        clear[nclear] is t
+                        nclear is nclear + 1.0
+                        state is 0.0
+                elif mark == 3.0:
+                    state is 0.0
+                else:
+                    y is ar[k]
+                    k is k + 1.0
+            elif depth > 0.0:
+                seen[v] is 2.0
+                clear[nclear] is v
+                nclear is nclear + 1.0
+                depth is depth - 1.0
+                v is path_var[depth]
+                k is path_pos[depth]
+                y is ar[k]
+                k is k + 1.0
+            else:
+                state is 2.0
+        if state == 0.0:
+            # nothing on the path is implied either; path_var[0] is x itself
+            loop while depth > 0.0:
+                seen[v] is 3.0
+                clear[nclear] is v
+                nclear is nclear + 1.0
+                depth is depth - 1.0
+                v is path_var[depth]
+            lits[j] is x
+            j is j + 1.0
+        i is i + 1.0
+    i is 0.0
+    loop while i < nclear:
+        seen[clear[i]] is 0.0
+        i is i + 1.0
+    # backjump to the highest level among the other literals
+    local back is 0.0
+    if j > 1.0:
+        i is 1.0
+        loop while i < j:
+            l is level[vof[lits[i]]]
+            if l > back:
+                back is l
+                k is i
+            i is i + 1.0
+        x is lits[1]
+        lits[1] is lits[k]
+        lits[k] is x
+    s.back is back
+    s.glue is glue
+    s.nlearnt is j
+    s.f_learnt_lits is s.f_learnt_lits + j
+    s.f_minimized is s.f_minimized + (size - j)
+    return null
+
+# Undo every level above `target`, which must be below the current one.
+define _cdcl_cancel(s, target) as:
+    local val is s.val
+    local neg is s.neg
+    local vof is s.vof
+    local trail is s.trail
+    local phase is s.phase
+    local save_phase is s.save_phase
+    local act is s.act
+    local hpos is s.hpos
+    local heap is s.heap
+    local par is s.par
+    local hsize is s.hsize
+    local at is s.tail
+    local bound is s.tlim[target]
+    local p is 0.0
+    local v is 0.0
+    local a is 0.0
+    local h is 0.0
+    local q is 0.0
+    local u is 0.0
+    loop while at > bound:
+        at is at - 1.0
+        p is trail[at]
+        v is vof[p]
+        val[p] is 0.0
+        val[neg[p]] is 0.0
+        if save_phase > 0.0:
+            phase[v] is p
+        if hpos[v] == 0.0:
+            hsize is hsize + 1.0
+            h is hsize
+            a is act[v]
+            q is par[h]
+            loop while q > 0.0:
+                u is heap[q]
+                if act[u] < a:
+                    heap[h] is u
+                    hpos[u] is h
+                    h is q
+                    q is par[h]
+                else:
+                    q is 0.0
+            heap[h] is v
+            hpos[v] is h
+    s.hsize is hsize
+    s.tail is bound
+    s.qhead is bound
+    s.lvl is target
+    return null
+
+# Remove the most active unassigned variable from the heap and return it, or
+# 0 when every variable is assigned.
+define _cdcl_pick(s) as:
+    local heap is s.heap
+    local hpos is s.hpos
+    local act is s.act
+    local val is s.val
+    local hsize is s.hsize
+    local best is 0.0
+    local v is 0.0
+    local u is 0.0
+    local r is 0.0
+    local a is 0.0
+    local h is 0.0
+    local c is 0.0
+    loop while hsize > 0.0 and best == 0.0:
+        v is heap[1]
+        hpos[v] is 0.0
+        u is heap[hsize]
+        hsize is hsize - 1.0
+        if hsize > 0.0:
+            a is act[u]
+            h is 1.0
+            c is 2.0
+            loop while c <= hsize:
+                r is heap[c]
+                if c < hsize:
+                    if act[heap[c + 1.0]] > act[r]:
+                        c is c + 1.0
+                        r is heap[c]
+                if act[r] > a:
+                    heap[h] is r
+                    hpos[r] is h
+                    h is c
+                    c is c + c
+                else:
+                    c is hsize + 1.0
+            heap[h] is u
+            hpos[u] is h
+        if val[v + v] == 0.0:
+            best is v
+    s.hsize is hsize
+    return best
+
+# Attach the learnt clause and assert its first literal. Returns 0 when
+# clause storage is full.
+define _cdcl_learn(s) as:
+    local stats is s.stats
+    local size is s.nlearnt
+    local glue is s.glue
+    stats.learnts += 1
+    if s.proof != null:
+        _cdcl_proof_learnt of [s, size]
+    if size == 1.0:
+        _cdcl_assign of [s, s.learnt[0], 0.0]
+    else:
+        local node is _cdcl_attach of [s, size, glue]
+        if node == 0:
+            return 0
+        _cdcl_assign of [s, s.learnt[0], node]
+        stats.active_learnts += 1
+        if stats.active_learnts > stats.peak_learnts:
+            stats.peak_learnts is stats.active_learnts
+    # Two moving averages of the glue. The rate of the slow one falls from 1 to
+    # 1/10000 within 456 conflicts. A plain average of all conflicts did no
+    # better on 237 formulas (2026-12).
+    s.fast is s.fast + (glue - s.fast) * 0.03
+    s.slow is s.slow + (glue - s.slow) * s.slow_rate
+    if s.slow_rate > 0.0001:
+        s.slow_rate is s.slow_rate * 0.98
+    return 1
+
+# Term `index` (from 0) of the Luby sequence 1 1 2 1 1 2 4 1 1 2 1 1 2 4 8 ...
+# Follows luby() in MiniSat's core/Solver.cc; see NOTICE.md.
+define _cdcl_luby(index) as:
+    local x is index
+    local size is 1
+    local seq is 0
+    loop while size < x + 1:
+        seq += 1
+        size is 2 * size + 1
+    loop while size - 1 != x:
+        size is (size - 1) / 2
+        seq -= 1
+        x is x % size
+    local value is 1
+    loop while seq > 0:
+        value is value * 2
+        seq -= 1
+    return value
+
+define _cdcl_restart_due(s) as:
+    local policy is s.options.restart_policy
+    if policy == "ema":
+        if s.since_restart < s.restart_budget:
+            return 0
+        if s.fast > s.slow * s.options.restart_margin:
+            return 1
+        return 0
+    if policy == "none" or s.since_restart < s.restart_budget:
+        return 0
+    if policy == "luby":
+        s.luby_index += 1
+        s.restart_budget is s.options.restart_first * (_cdcl_luby of s.luby_index)
+    else:
+        s.restart_budget is s.restart_budget * s.options.restart_growth
+    return 1
+
+# ---- Clause deletion ----
+
+# The rank above which an unprotected learnt clause goes: almost half of them
+# do, or all if there are only one or two.
+define _cdcl_cut(s) as:
+    local ar is s.arena
+    local rest is s.rest
+    local ranks is []
+    local r is 2.0
+    local n is s.nodes
+    local k is 0.0
+    local e is 0.0
+    loop while r < n:
+        k is rest[r]
+        if ar[k - 2.0] > 2.0:
+            if ar[k - 1.0] == 0.0:
+                e is k
+                loop while ar[e] > 0.0:
+                    e is e + 1.0
+                append of [ranks, _cdcl_rank of [ar[k - 2.0], e - k, r]]
+        r is r + 2.0
+    if (len of ranks) < 3:
+        return 0.0
+    sort of ranks
+    return ranks[floor of ((len of ranks) / 2)]
+
+# Clauses rank by glue, then length, then age, with newer ones first. A greater
+# glue than 63 counts as 63: the rank would need more bits than a number has,
+# and two clauses could share it.
+define _cdcl_rank(glue, size, node) as:
+    if glue > 63.0:
+        glue is 63.0
+    return (glue * 16777216.0 + size) * 16777216.0 - node
+
+# Delete satisfied clauses, false literals and the worse half of the learnt
+# clauses that have not been used lately, then rebuild the watch lists.
+# Clauses with glue 2 or less stay. Only called at level 0, where no reason is
+# needed. A clause keeps its two watched literals, so the trail may have
+# literals that are still to be propagated. Clauses only ever move down, so
+# this works in place. Returns how many of the clauses that stay can go later.
+define _cdcl_reduce(s) as:
+    local cut is 1e300
+    if s.options.reduce_policy == "glue":
+        cut is _cdcl_cut of s
+    local proof is s.proof
+    if proof != null:
+        _cdcl_proof_fixed of s
+    local val is s.val
+    local head is s.head
+    local nxt is s.nxt
+    local olit is s.olit
+    local rest is s.rest
+    local ar is s.arena
+    local n is s.nodes
+    buf_fill of [head, 0, len of head, 0]
+    local r is 2.0
+    local to is 2.0
+    local top is _CDCL_LEARNT_TAIL + 1.0
+    local live is 0
+    local dropped is 0
+    local waiting is 0.0
+    local k is 0.0
+    local e is 0.0
+    local q is 0.0
+    local x is 0.0
+    local l0 is 0.0
+    local l1 is 0.0
+    local glue is 0.0
+    local used is 0.0
+    local learnt is 0.0
+    local keep is 0.0
+    local false_lits is 0.0
+    loop while r < n:
+        k is rest[r]
+        glue is ar[k - 2.0]
+        used is ar[k - 1.0]
+        l1 is olit[r]
+        l0 is olit[r + 1.0]
+        keep is 1.0
+        false_lits is 0.0
+        if val[l0] > 0.0 or val[l1] > 0.0:
+            keep is 0.0
+        e is k
+        x is ar[e]
+        loop while x > 0.0:
+            if val[x] > 0.0:
+                keep is 0.0
+            elif val[x] < 0.0:
+                false_lits is false_lits + 1.0
+            e is e + 1.0
+            x is ar[e]
+        if keep > 0.0 and glue > 2.0:
+            if used > 0.0:
+                used is used - 1.0
+            elif (_cdcl_rank of [glue, e - k, r]) > cut:
+                keep is 0.0
+            waiting is waiting + keep
+        if glue > 0.0:
+            if proof != null:
+                if keep > 0.0:
+                    if false_lits > 0.0:
+                        _cdcl_proof_clause of [s, "", l0, l1, k, 1.0]
+                        _cdcl_proof_clause of [s, "d ", l0, l1, k, 0.0]
+                else:
+                    _cdcl_proof_clause of [s, "d ", l0, l1, k, 0.0]
+            if keep > 0.0:
+                live += 1
+            else:
+                dropped += 1
+        if keep > 0.0:
+            olit[to] is l1
+            olit[to + 1.0] is l0
+            nxt[to] is head[l0]
+            head[l0] is to
+            nxt[to + 1.0] is head[l1]
+            head[l1] is to + 1.0
+            if e - k > false_lits:
+                q is top + 2.0
+            elif glue > 0.0:
+                q is _CDCL_LEARNT_TAIL
+            else:
+                q is _CDCL_NO_TAIL
+            rest[to] is q
+            rest[to + 1.0] is q
+            if e - k > false_lits:
+                ar[top] is glue
+                ar[top + 1.0] is used
+                loop while k < e:
+                    x is ar[k]
+                    if val[x] == 0.0:
+                        ar[q] is x
+                        q is q + 1.0
+                    k is k + 1.0
+                ar[q] is 0.0
+                top is q + 1.0
+            to is to + 2.0
+        r is r + 2.0
+    s.nodes is to
+    s.top is top
+    local stats is s.stats
+    stats.reductions += 1
+    stats.learnts_deleted += dropped
+    stats.active_learnts is live
+    return waiting
+
+# Go back to level 0, delete clauses, and set when to do it next.
+define _cdcl_clean(s) as:
+    if s.lvl > 0.0:
+        _cdcl_cancel of [s, 0.0]
+    local waiting is _cdcl_reduce of s
+    s.next_reduce is s.stats.conflicts + s.options.reduce_first + s.options.reduce_step * s.stats.reductions
+    return waiting
+
+# Free an eighth of the clause storage, or return 0 if that is not possible.
+# Each round takes half of the clauses, and a clause used lately only in the
+# third.
+define _cdcl_make_room(s) as:
+    local waiting is 1
+    loop while waiting > 0:
+        waiting is _cdcl_clean of s
+        if (max of [s.nodes, s.top]) <= 0.875 * _CDCL_MAX_CELLS:
+            return 1
+        if s.options.reduce_policy == "none":
+            return 0
+    return 0
+
+# ---- The solver loop ----
+
+# Run up to `budget` rounds, each one propagation that ends in a learnt clause
+# or a decision, so a host can interleave a solve with other work. Returns
+# "RUNNING" when the budget runs out; "SAT" or "UNSAT" when the solve is
+# decided; "UNKNOWN" when clause storage is full. A budget of 0 does nothing.
 define cdcl_step(session, budget) as:
-    # Run up to `budget` solver iterations; one iteration = a propagation
-    # round ending in either a conflict resolution or a decision, so the
-    # budget bounds work in both conflict-heavy and propagation-heavy
-    # phases. Returns "RUNNING" on budget exhaustion (call again to
-    # resume), else the final "SAT"/"UNSAT". The store lives on the
-    # session because compaction rebinds it mid-solve.
+    if (type of budget) != "num" or not (budget >= 0):
+        _cdcl_fail of f"the budget must be a number from 0 up; got {_cdcl_named of budget}"
+    _cdcl_check_whole of session
     if session.status != "RUNNING":
         return session.status
-    local nvars is session.nvars
-    local asg is session.asg
-    local state is session.state
-    local stats is session.stats
-    local remaining is budget
-    loop while remaining > 0:
-        remaining -= 1
-        if (run_watched_queue_cdcl of [session.store, asg, state, stats]) == 0:
-            if (len of state.trail_lim) == 0:
-                proof_add_empty of state
-                session.status is "UNSAT"
-                return session.status
+    # an error or an abort inside the search leaves the state half-updated
+    session.status is "BROKEN"
+    local status is _cdcl_search of [session, budget]
+    _cdcl_sync of session
+    session.status is status
+    return status
 
-            bump_clause_db_activity of [state, state.conflict, stats]
-            decay_clause_activity of [state, stats]
-            state.conflicts_since_restart += 1
-            local analysis is analyze_conflict_cdcl of [session.store, state, state.conflict, stats]
-            if (len of analysis.clause) == 0:
-                proof_add_empty of state
-                session.status is "UNSAT"
-                return session.status
+define _cdcl_sync(s) as:
+    local stats is s.stats
+    stats.propagations is floor of s.f_props
+    stats.resolutions is floor of s.f_resolved
+    stats.learnt_literals is floor of s.f_learnt_lits
+    stats.minimized_literals is floor of s.f_minimized
+    if s.lvl > 0.0:
+        stats.fixed is floor of s.tlim[0]
+    else:
+        stats.fixed is floor of s.tail
 
-            if (len of analysis.clause) > 1:
-                local min_seen is analysis.seen
-                int_vector_fill of [min_seen, 0]
-                for min_lit in analysis.clause:
-                    min_seen[abs of min_lit] is 1
-                analysis.clause is minimize_clause of [analysis.clause, min_seen, state, session.store, stats]
-                analysis.backtrack is max_clause_level_except of [analysis.clause, state, analysis.assert_lit]
-
-            bump_clause_activity of [state, analysis.clause, stats]
-            decay_var_activity of [state, stats]
-            local learned_ci is add_cdcl_clause of [session.store, state, analysis.clause, 1, stats]
-            bump_clause_db_activity of [state, learned_ci, stats]
-            stats.learnts += 1
-            cdcl_cancel_until of [state, asg, analysis.backtrack, stats]
-            stats.backjumps += 1
-
-            if analysis.assert_lit != 0:
-                enqueue_cdcl of [asg, state, analysis.assert_lit, learned_ci, len of state.trail_lim, stats, 1]
-            # A session starts with no learnt clauses. Its only addition path
-            # increments learnts above, and reduction increments learnt_deleted
-            # once per deletion. Compaction removes clauses already counted as
-            # deleted, so it does not change this cumulative difference.
-            local active_learnts is stats.learnts - stats.learnt_deleted
-            local removed_learnts is 0
-            if active_learnts > state.learnt_limit:
-                # Keep the public reducer array-derived: callers can also use
-                # it with hand-built states and incomplete historical stats.
-                removed_learnts is reduce_learnt_db of [session.store, state, stats]
+define _cdcl_search(s, budget) as:
+    local stats is s.stats
+    local val is s.val
+    local nassumed is len of s.assumed
+    local left is budget
+    loop while left > 0:
+        left -= 1
+        local conflict is _cdcl_propagate of s
+        if conflict > 0.0:
+            stats.conflicts += 1
+            s.since_restart += 1
+            if s.lvl == 0.0:
+                _cdcl_refuted of s
+                return "UNSAT"
+            _cdcl_analyze of [s, conflict]
+            _cdcl_bump of s
+            _cdcl_minimize of s
+            _cdcl_cancel of [s, s.back]
+            if (_cdcl_learn of s) == 0:
+                # There is no room for this clause. The search can do without it,
+                # but not if it will learn it again and again.
+                if (_cdcl_make_room of s) == 0 or (_cdcl_reserve_for of [s, s.nlearnt]) == 0:
+                    s.why_unknown is "clause storage is full"
+                    return "UNKNOWN"
+        else:
+            if stats.conflicts >= s.next_reduce:
+                _cdcl_clean of s
+            elif (_cdcl_restart_due of s) == 1:
+                stats.restarts += 1
+                s.since_restart is 0
+                if s.lvl > 0.0:
+                    _cdcl_cancel of [s, 0.0]
+            local p is 0.0
+            if s.lvl < nassumed:
+                p is s.assumed[s.lvl]
+                if val[p] < 0.0:
+                    _cdcl_explain of [s, p]
+                    return "UNSAT"
             else:
-                stats.active_learnts is active_learnts
-            # Both branches refresh the post-reduction clause-space figure at
-            # each conflict, preserving the peak seen by one-shot and stepped
-            # solves without scanning the whole database below its limit.
-            if stats.active_learnts > stats.peak_learnts:
-                stats.peak_learnts is stats.active_learnts
-            if removed_learnts > 0:
-                if (should_compact_deleted_clauses of [session.store, state, stats]) != 0:
-                    session.store is compact_deleted_clauses of [nvars, session.store, state, stats]
-            cdcl_maybe_restart of [state, asg, stats]
-            continue
-
-        local v is choose_var_cdcl of [asg, state, stats]
-        if v == 0:
-            session.model is copy_assignment of asg
-            session.status is "SAT"
-            return session.status
-
-        cdcl_push_level of state
-        if (len of state.trail_lim) > stats.max_level:
-            stats.max_level is len of state.trail_lim
-        stats.decisions += 1
-        local decision_lit is decision_lit_cdcl of [state, v, stats]
-        enqueue_cdcl of [asg, state, decision_lit, -1, len of state.trail_lim, stats, 0]
+                local v is _cdcl_pick of s
+                if v == 0.0:
+                    return "SAT"
+                p is s.phase[v]
+                stats.decisions += 1
+            s.tlim[s.lvl] is s.tail
+            s.lvl is s.lvl + 1.0
+            if s.lvl > stats.max_level:
+                stats.max_level is floor of s.lvl
+            # an assumption that already holds still gets its own level
+            if val[p] == 0.0:
+                _cdcl_assign of [s, p, 0.0]
     return "RUNNING"
 
-define solve_cnf_cdcl_with_options(nvars, input_clauses, opts) as:
-    local session is cdcl_begin of [nvars, input_clauses, opts]
-    loop while session.status == "RUNNING":
-        cdcl_step of [session, 4096]
-    if session.status == "SAT":
-        return cdcl_result of ["SAT", session.model, session.stats, session.state]
-    return cdcl_result of ["UNSAT", null, session.stats, session.state]
+# The clauses have no model at all.
+define _cdcl_refuted(s) as:
+    s.ok is 0
+    if s.proof != null:
+        text_builder_append of [s.proof, "0\n"]
+    s.status is "UNSAT"
 
-define model_satisfies(nvars, clauses, model) as:  # lint: allow W002
+# Assumption p is false. Collect the assumptions that made it so.
+define _cdcl_explain(s, p) as:
+    local vof is s.vof
+    local seen is s.seen
+    local core is [p]
+    # what is false at level 0 is so without any other assumption
+    if s.level[vof[p]] > 0.0:
+        seen[vof[p]] is 1.0
+    local at is s.tail
+    local bound is s.tlim[0]
+    loop while at > bound:
+        at is at - 1.0
+        local q is s.trail[at]
+        local v is vof[q]
+        if seen[v] > 0.0:
+            local w is s.reason[v]
+            if w == 0.0:
+                append of [core, q]
+            else:
+                local k is s.rest[w]
+                local x is s.olit[s.mate[w]]
+                loop while x > 0.0:
+                    if s.level[vof[x]] > 0.0:
+                        seen[vof[x]] is 1.0
+                    x is s.arena[k]
+                    k is k + 1.0
+            seen[v] is 0.0
+    local core_literals is []
+    for q in core:
+        append of [core_literals, _cdcl_signed of q]
+    s.core is core_literals
+    if s.proof != null:
+        for q in core:
+            text_builder_append of [s.proof, _cdcl_name of [s, s.neg[q]]]
+        text_builder_append of [s.proof, "0\n"]
+
+# ---- Solving again ----
+
+define _cdcl_check_whole(s) as:
+    if s.status == "BROKEN":
+        throw of {"kind": "state", "message": "an earlier call on this session was interrupted; begin a new session"}
+
+# Go back to level 0 for a change. The session is half-updated until
+# _cdcl_changed.
+define _cdcl_change(s) as:
+    _cdcl_check_whole of s
+    if s.status != "RUNNING":
+        s.assumed is []
+    s.status is "BROKEN"
+    s.core is []
+    s.why_unknown is ""
+    if s.lvl > 0.0:
+        _cdcl_cancel of [s, 0.0]
+
+define _cdcl_changed(s) as:
+    if s.ok == 1:
+        s.status is "RUNNING"
+    else:
+        s.status is "UNSAT"
+
+# Check a clause or a list of assumptions before anything uses it, so that a
+# caller who catches the error can go on with the session.
+define _cdcl_check_literals(literals, nvars, what) as:
+    if (type of literals) != "list":
+        _cdcl_fail of f"the {what} must be a list of literals; got {_cdcl_named of literals}"
+    for x in literals:
+        if (type of x) != "num":
+            _cdcl_fail of f"the {what} has {_cdcl_named of x}, which is not a literal"
+        if x == 0 or x > nvars or x < 0 - nvars or (x % 1) != 0:
+            _cdcl_fail of f"the {what} has literal {x}, outside 1..{nvars}"
+
+# Add a clause to a session, whether or not it has been solved. A finished
+# session becomes "RUNNING" again, without the assumptions it had, also when
+# this raises an error because there is no room for the clause. A session whose
+# clauses are refuted stays "UNSAT": no clause can change that, so it keeps no
+# more of them and makes no room for them.
+define cdcl_add_clause(session, clause) as:
+    _cdcl_check_literals of [clause, session.nvars, "clause"]
+    local lits is _cdcl_flatten of ([clause])
+    _cdcl_change of session
+    local fits is 1
+    if session.ok == 1:
+        fits is _cdcl_fits of [session, len of lits]
+        if fits == 1:
+            _cdcl_load of [session, lits]
+    _cdcl_changed of session
+    if fits == 0:
+        _cdcl_full of (len of lits)
+    return null
+
+# Solve once as if each of these literals were true. They replace earlier
+# assumptions and hold until that solve ends. When the answer is "UNSAT"
+# because of them, cdcl_result's core lists the ones used.
+define cdcl_assume(session, literals) as:
+    _cdcl_check_literals of [literals, session.nvars, "assumption list"]
+    _cdcl_change of session
+    session.assumed is []
+    session.mark_stamp is session.mark_stamp + 1.0
+    for x in literals:
+        local p is 2.0 * x
+        if x < 0:
+            p is 1.0 - 2 * x
+        # each one opens a level, and there is one level for each variable
+        if session.mark[p] != session.mark_stamp:
+            session.mark[p] is session.mark_stamp
+            append of [session.assumed, p]
+    _cdcl_changed of session
+    return null
+
+# ---- DRAT proofs ----
+
+# A literal as a proof writes it. Each is made when it is first written: a
+# table of them all would take more memory than the rest of the session, for
+# every variable a formula declares, and seconds to make.
+define _cdcl_name(s, p) as:
+    local k is s.proof_slot[p]
+    if k == 0.0:
+        k is _cdcl_new_name of [s, p]
+    return s.proof_names[k]
+
+define _cdcl_new_name(s, p) as:
+    local name is f"{floor of (p / 2)} "
+    if (p % 2) == 1:
+        name is "-" + name
+    s.proof_slot[p] is (len of s.proof_names) + 0.0
+    append of [s.proof_names, name]
+    return s.proof_slot[p]
+
+define _cdcl_signed(p) as:
+    local v is floor of (p / 2)
+    if (p % 2) == 1:
+        return 0 - v
+    return v
+
+define _cdcl_proof_learnt(s, size) as:
+    local proof is s.proof
+    local slot is s.proof_slot
+    local names is s.proof_names
+    local lits is s.learnt
+    local i is 0.0
+    loop while i < size:
+        local k is slot[lits[i]]
+        if k == 0.0:
+            k is _cdcl_new_name of [s, lits[i]]
+        text_builder_append of [proof, names[k]]
+        i is i + 1.0
+    text_builder_append of [proof, "0\n"]
+
+# One line for the clause l0 l1 arena[k..]; with only_open, without the
+# literals that are false at level 0.
+define _cdcl_proof_clause(s, prefix, l0, l1, k, only_open) as:
+    if prefix != "" and not s.options.proof_deletions:
+        return null
+    local proof is s.proof
+    local slot is s.proof_slot
+    local names is s.proof_names
+    local ar is s.arena
+    text_builder_append of [proof, prefix + (_cdcl_name of [s, l0]) + (_cdcl_name of [s, l1])]
+    local x is ar[k]
+    loop while x > 0.0:
+        if only_open == 0.0 or s.val[x] == 0.0:
+            local at is slot[x]
+            if at == 0.0:
+                at is _cdcl_new_name of [s, x]
+            text_builder_append of [proof, names[at]]
+        k is k + 1.0
+        x is ar[k]
+    text_builder_append of [proof, "0\n"]
+
+# Write each literal newly fixed at level 0 as a unit clause, so that deleting
+# the clauses that implied it loses nothing.
+define _cdcl_proof_fixed(s) as:
+    local at is s.proof_fixed
+    loop while at < s.tail:
+        text_builder_append of [s.proof, (_cdcl_name of [s, s.trail[at]]) + "0\n"]
+        at is at + 1.0
+    s.proof_fixed is at
+
+# The proof recorded since the last call, so that a host can stream a long one
+# to a file between steps.
+define cdcl_take_proof(session) as:
+    # an interrupted call may have cut the proof short
+    _cdcl_check_whole of session
+    local text is _cdcl_proof_text of session
+    if session.proof != null:
+        session.proof is text_builder_new of null
+    return text
+
+define _cdcl_proof_text(s) as:
+    if s.proof == null:
+        return ""
+    return text_builder_to_string of s.proof
+
+# ---- Results ----
+
+# A variable in no clause is never assigned; it gets 1.
+define _cdcl_model(s) as:
+    local val is s.val
+    local model is [0]
+    local v is 1
+    local n is s.nvars
+    loop while v <= n:
+        if val[2 * v] < 0:
+            append of [model, -1]
+        else:
+            append of [model, 1]
+        v += 1
+    return model
+
+define cdcl_result(session) as:
+    local result is {
+        "status": session.status,
+        # when the status is "SAT": 1 or -1 for each v in 1..nvars, after an
+        # unused model[0]
+        "model": null,
+        # with assumptions: those that the UNSAT answer used
+        "core": session.core[0:],
+        "why_unknown": session.why_unknown,
+        # what cdcl_take_proof has not taken yet
+        "proof": _cdcl_proof_text of session
+    }
+    if session.status == "SAT":
+        result.model is _cdcl_model of session
+    for name in keys of session.stats:
+        result[name] is session.stats[name]
+    return result
+
+define solve_cnf_cdcl(nvars, clauses, options is null) as:
+    local session is cdcl_begin of [nvars, clauses, options]
+    loop while session.status == "RUNNING":
+        cdcl_step of [session, 10000]
+    return cdcl_result of session
+
+# Whether the model makes every clause true. Takes the same forms of `clauses`
+# as cdcl_begin.
+define model_satisfies(nvars, clauses, model) as:
     if model == null:
-        return 0
-    for clause in clauses:
-        if (clause_satisfied of [clause, model]) == 0:
-            return 0
-    return 1
+        return false
+    if (len of model) != nvars + 1:
+        return false
+    local lits is clauses
+    if (type of clauses) == "list":
+        lits is _cdcl_flatten of clauses
+    local count is len of lits
+    local held is 0
+    local x is 0
+    local i is 0
+    loop while i < count:
+        x is lits[i]
+        i += 1
+        if x > 0:
+            if model[x] == 1:
+                held is 1
+        elif x < 0:
+            if model[0 - x] == -1:
+                held is 1
+        elif held == 1:
+            held is 0
+        else:
+            return false
+    if x != 0:
+        _cdcl_fail of "the last clause does not end with 0"
+    return true

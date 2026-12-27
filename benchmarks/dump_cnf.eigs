@@ -1,0 +1,64 @@
+# Print a formula of lib/families.eigs as DIMACS:
+#
+#   eigenscript benchmarks/dump_cnf.eigs tseitin ROWS COLUMNS CHARGE
+#   eigenscript benchmarks/dump_cnf.eigs pigeonhole PIGEONS HOLES
+#   eigenscript benchmarks/dump_cnf.eigs random-3sat VARIABLES CLAUSES SEED
+#   eigenscript benchmarks/dump_cnf.eigs chain-clause VARIABLES
+#
+# CHARGE is 1 for the unsatisfiable Tseitin formula and 0 for its satisfiable
+# counterpart.
+
+load_file of "../lib/dimacs.eigs"
+load_file of "../lib/families.eigs"
+
+# The numbers of each family: name, least value, greatest value.
+FAMILIES is {
+    "tseitin": [["ROWS", 3, 1000], ["COLUMNS", 3, 1000], ["CHARGE", 0, 1]],
+    "pigeonhole": [["PIGEONS", 1, 1000], ["HOLES", 1, 1000]],
+    "random-3sat": [["VARIABLES", 3, 1000000], ["CLAUSES", 0, 10000000], ["SEED", 0, 1000000000]],
+    "chain-clause": [["VARIABLES", 2, 999999]]
+}
+
+define die(message) as:
+    eprint of f"dump_cnf.eigs: {message}"
+    exit of 2
+
+define usage() as:
+    local lines is []
+    for name in keys of FAMILIES:
+        append of [lines, f"{name} {join of [[part[0] for part in FAMILIES[name]], " "]}"]
+    return "usage: " + (join of [lines, " | "])
+
+define numbers_of(argv) as:
+    if (len of argv) == 0 or not (has_key of [FAMILIES, argv[0]]):
+        die of (usage of null)
+    local wanted is FAMILIES[argv[0]]
+    if (len of argv) != (len of wanted) + 1:
+        die of (usage of null)
+    local numbers is []
+    for i in range of (len of wanted):
+        local word is argv[i + 1]
+        local found is []
+        try:
+            found is scan_ints of [word, "c"]
+        catch e:
+            found is []
+        if (len of found) != 1 or found[0] < wanted[i][1] or found[0] > wanted[i][2]:
+            die of f"{wanted[i][0]} must be a whole number from {wanted[i][1]} to {wanted[i][2]}, not '{word}'"
+        append of [numbers, found[0]]
+    return numbers
+
+local argv is args of null
+local n is numbers_of of (argv)
+local formula is null
+if argv[0] == "tseitin":
+    formula is tseitin_torus_case of [n[0], n[1], n[2]]
+elif argv[0] == "pigeonhole":
+    formula is pigeonhole_case of [n[0], n[1]]
+elif argv[0] == "random-3sat":
+    formula is random_3sat_case of [n[0], n[1], n[2]]
+else:
+    formula is chain_clause_case of n[0]
+# print notices when standard output fails, write does not (GAPS.md)
+print of f"c {formula.name}: benchmarks/dump_cnf.eigs {join of [argv, " "]}"
+print of (trim of (dimacs_text of [formula.nvars, formula.clauses]))

@@ -1,374 +1,469 @@
-# ============================================================
-# DIMACS CNF parser
-# ============================================================
-
-# Every instance in the SATLIB uf/uuf archives ends with a two-line trailer:
+# DIMACS CNF, the text format SAT solvers read.
 #
-#     4 -16 -5 0
-#     %
-#     0
+#   parse_dimacs_file of path       a formula, or what is wrong with it; raises
+#                                   if the file cannot be read
+#   parse_dimacs_text of text       the same for text already in memory
+#   dimacs_text of [nvars, clauses] the text of a formula; raises if it is none
+#   clause_lists of clauses         clauses as a list of lists of literals
 #
-# `%` is an artifact of the SATLIB distribution, not part of DIMACS CNF, and
-# nothing after it belongs to the formula — the trailing `0` in particular is
-# not a clause terminator but padding. Reading it as one closes an EMPTY
-# clause, which makes the formula trivially unsatisfiable, so a corrupted
-# parse would answer `s UNSATISFIABLE` for a known-SAT instance and emit a
-# one-line DRAT refutation that drat-trim correctly verifies (#83): a checker
-# validates a refutation against the clauses it is handed, and cannot know
-# they are not the file. So the trailer is cut off the TEXT, before any
-# tokenizer sees it, and all four parse paths share this one cut — including
-# `parse_dimacs_text_ints`, whose `scan_ints` would silently swallow the `%`
-# and leave only the count mismatch behind.
-define _strip_satlib_trailer(text) as:
-    local lines is split of [text, "\n"]
-    local kept is []
-    for line in lines:
-        if (trim of (str_replace of [line, "\r", ""])) == "%":
-            return join of [kept, "\n"]
-        append of [kept, line]
-    return text
+# A parse gives a dict:
+#
+#   ok        whether the text is a well-formed formula
+#   errors    the first messages, with line numbers
+#   nvars     the variable count from the problem line
+#   nclauses  the number of clauses
+#   clauses   all literals in one buffer, with a 0 after each clause; null
+#             when ok is false, so that a damaged formula cannot be solved
+#
+# Nothing is guessed: a word that is not an integer, a literal outside the
+# declared variables and a clause count that does not match are all errors.
+# A 0 with nothing before it is an empty clause, which makes a formula
+# unsatisfiable. Simplifiers write one, and the clause count includes it; a
+# stray 0 is caught because the count does not (#83).
+#
+# Two extensions are accepted because distributed files use them: comment
+# lines anywhere, and the lines "%" and "0" that end every formula in the
+# SATLIB uf/uuf archives.
+#
+# Names that start with _ are internal.
 
-define _is_comment_or_empty(line) as:
-    line is trim of line
-    if line == "":
-        return 1
-    local first is char_at of [line, 0]
-    if first == "c":
-        return 1
-    return 0
+_DIMACS_MAX_ERRORS is 10
+_DIMACS_MAX_BYTES is 536870912
+# text is read in pieces of about this size, also when a line is longer, which
+# bounds the memory needed beyond the literals
+_DIMACS_STEP is 65536
+# the most cells a buffer can have
+_DIMACS_MAX_CELLS is 10000000
+# buffers hold floats, which are exact up to here
+_DIMACS_MAX_VARS is 9007199254740991
 
-define _tokens(line) as:
-    local cleaned is str_replace of [line, "\t", " "]
-    cleaned is str_replace of [cleaned, "\r", " "]
-    local raw is split of [cleaned, " "]
-    local out is []
-    for part in raw:
-        local item is trim of part
-        if item != "":
-            append of [out, item]
-    return out
-
-define _is_int_token(tok) as:
-    tok is trim of tok
-    if tok == "":
-        return 0
-    local i is 0
-    local first is char_at of [tok, 0]
-    if first == "-" or first == "+":
-        if (len of tok) == 1:
-            return 0
-        i is 1
-    loop while i < (len of tok):
-        local ch is char_at of [tok, i]
-        if not (contains of ["0123456789", ch]):
-            return 0
-        i += 1
-    return 1
-
-define _add_parse_error(errors, msg) as:
-    append of [errors, msg]
-    return 0
-
-define _empty_parse_state() as:
-    return {
-        "clauses": [],
-        "current": [],
-        "declared_vars": 0,
-        "declared_clauses": 0,
-        "max_var": 0,
-        "errors": [],
-        "header_seen": 0
-    }
-
-define _process_dimacs_parts(state, parts, line_no) as:
-    if (len of parts) == 0:
-        return state
-
-    if parts[0] == "p":
-        if state.header_seen != 0:
-            _add_parse_error of [state.errors, f"line {line_no}: duplicate problem header"]
-        state.header_seen is 1
-        if (len of parts) < 4:
-            _add_parse_error of [state.errors, f"line {line_no}: malformed problem header"]
-        elif parts[1] != "cnf":
-            _add_parse_error of [state.errors, f"line {line_no}: unsupported problem type {parts[1]}"]
-        elif (_is_int_token of parts[2]) == 0 or (_is_int_token of parts[3]) == 0:
-            _add_parse_error of [state.errors, f"line {line_no}: non-integer problem counts"]
-        else:
-            state.declared_vars is floor of (num of parts[2])
-            state.declared_clauses is floor of (num of parts[3])
-            if state.declared_vars < 0:
-                _add_parse_error of [state.errors, f"line {line_no}: negative variable count"]
-            if state.declared_clauses < 0:
-                _add_parse_error of [state.errors, f"line {line_no}: negative clause count"]
-        return state
-
-    for tok in parts:
-        if (_is_int_token of tok) == 0:
-            _add_parse_error of [state.errors, f"line {line_no}: non-integer token {tok}"]
-            continue
-        local lit is floor of (num of tok)
-        if lit == 0:
-            if (len of state.current) == 0:
-                _add_parse_error of [state.errors, f"line {line_no}: empty clause (a 0 with no preceding literals)"]
-            append of [state.clauses, state.current]
-            state.current is []
-        else:
-            append of [state.current, lit]
-            local v is lit
-            if v < 0:
-                v is 0 - v
-            if v > state.max_var:
-                state.max_var is v
-    return state
-
-define _process_dimacs_int_rows(state, rows, line_no) as:
-    if (len of rows) == 0:
-        return state
-
-    if rows[0][0] == "p":
-        if state.header_seen != 0:
-            _add_parse_error of [state.errors, f"line {line_no}: duplicate problem header"]
-        state.header_seen is 1
-        if (len of rows) < 4:
-            _add_parse_error of [state.errors, f"line {line_no}: malformed problem header"]
-        elif rows[1][0] != "cnf":
-            _add_parse_error of [state.errors, f"line {line_no}: unsupported problem type {rows[1][0]}"]
-        elif rows[2][5] == 0 or rows[3][5] == 0:
-            _add_parse_error of [state.errors, f"line {line_no}: non-integer problem counts"]
-        else:
-            state.declared_vars is floor of rows[2][6]
-            state.declared_clauses is floor of rows[3][6]
-            if state.declared_vars < 0:
-                _add_parse_error of [state.errors, f"line {line_no}: negative variable count"]
-            if state.declared_clauses < 0:
-                _add_parse_error of [state.errors, f"line {line_no}: negative clause count"]
-        return state
-
-    for row in rows:
-        if row[5] == 0:
-            _add_parse_error of [state.errors, f"line {line_no}: non-integer token {row[0]}"]
-            continue
-        local lit is floor of row[6]
-        if lit == 0:
-            if (len of state.current) == 0:
-                _add_parse_error of [state.errors, f"line {line_no}: empty clause (a 0 with no preceding literals)"]
-            append of [state.clauses, state.current]
-            state.current is []
-        else:
-            append of [state.current, lit]
-            local v is lit
-            if v < 0:
-                v is 0 - v
-            if v > state.max_var:
-                state.max_var is v
-    return state
-
-define _finish_parse_state(state) as:
-    if (len of state.current) > 0:
-        append of [state.clauses, state.current]
-        _add_parse_error of [state.errors, "unterminated final clause"]
-
-    if state.header_seen == 0:
-        _add_parse_error of [state.errors, "missing problem header"]
-
-    local clause_count_ok is 1
-    if state.header_seen != 0 and (len of state.clauses) != state.declared_clauses:
-        clause_count_ok is 0
-        _add_parse_error of [state.errors, f"declared_clauses={state.declared_clauses} parsed_clauses={len of state.clauses}"]
-
-    local var_count_ok is 1
-    if state.header_seen != 0 and state.max_var > state.declared_vars:
-        var_count_ok is 0
-        _add_parse_error of [state.errors, f"declared_vars={state.declared_vars} max_var={state.max_var}"]
-
-    local ok is 1
-    if (len of state.errors) > 0:
-        ok is 0
-
-    local nvars is state.declared_vars
-    if state.max_var > nvars:
-        nvars is state.max_var
-
-    return {
-        "nvars": nvars,
-        "clauses": state.clauses,
-        "declared_vars": state.declared_vars,
-        "declared_clauses": state.declared_clauses,
-        "max_var": state.max_var,
-        "header_seen": state.header_seen,
-        "clause_count_ok": clause_count_ok,
-        "var_count_ok": var_count_ok,
-        "ok": ok,
-        "errors": state.errors,
-        "error_count": len of state.errors
-    }
-
-define parse_dimacs_text(text) as:
-    text is _strip_satlib_trailer of text
-    local lines is split of [text, "\n"]
-    local state is _empty_parse_state of null
-    local line_no is 0
-
-    for line in lines:
-        line_no += 1
-        if (_is_comment_or_empty of line) != 0:
-            continue
-
-        local parts is _tokens of line
-        if (len of parts) == 0:
-            continue
-
-        state is _process_dimacs_parts of [state, parts, line_no]
-
-    return _finish_parse_state of state
-
-define parse_dimacs_text_scan(text) as:
-    text is _strip_satlib_trailer of text
-    local state is _empty_parse_state of null
-    local parts is []
-    local token is ""
-    local line_no is 1
-    local line_leading is 1
-    local in_comment is 0
-    local i is 0
-
-    loop while i < (len of text):
-        local ch is char_at of [text, i]
-
-        if in_comment != 0:
-            if ch == "\n":
-                in_comment is 0
-                parts is []
-                token is ""
-                line_no += 1
-                line_leading is 1
-            i += 1
-            continue
-
-        if ch == " " or ch == "\t" or ch == "\r" or ch == "\n":
-            if token != "":
-                append of [parts, token]
-                token is ""
-            if ch == "\n":
-                state is _process_dimacs_parts of [state, parts, line_no]
-                parts is []
-                line_no += 1
-                line_leading is 1
-            i += 1
-            continue
-
-        if line_leading != 0 and ch == "c":
-            parts is []
-            token is ""
-            in_comment is 1
-            i += 1
-            continue
-
-        line_leading is 0
-        token is token + ch
-        i += 1
-
-    if token != "":
-        append of [parts, token]
-    if (len of parts) > 0:
-        state is _process_dimacs_parts of [state, parts, line_no]
-
-    return _finish_parse_state of state
-
-define parse_dimacs_text_tokens(text) as:
-    text is _strip_satlib_trailer of text
-    local rows is scan_int_tokens of [text, "c"]
-    local state is _empty_parse_state of null
-    local line_rows is []
-    local line_no is 0
-
-    for row in rows:
-        local row_line is floor of row[1]
-        if line_no == 0:
-            line_no is row_line
-        if row_line != line_no:
-            state is _process_dimacs_int_rows of [state, line_rows, line_no]
-            line_rows is []
-            line_no is row_line
-        append of [line_rows, row]
-
-    if (len of line_rows) > 0:
-        state is _process_dimacs_int_rows of [state, line_rows, line_no]
-
-    return _finish_parse_state of state
-
-define parse_dimacs_text_ints(text) as:
-    text is _strip_satlib_trailer of text
-    local ints is scan_ints of [text, "c"]
-    local state is _empty_parse_state of null
-
-    if (len of ints) < 2:
-        _add_parse_error of [state.errors, "missing integer problem counts"]
-        return _finish_parse_state of state
-
-    state.header_seen is 1
-    state.declared_vars is floor of ints[0]
-    state.declared_clauses is floor of ints[1]
-    if state.declared_vars < 0:
-        _add_parse_error of [state.errors, "negative variable count"]
-    if state.declared_clauses < 0:
-        _add_parse_error of [state.errors, "negative clause count"]
-
-    local i is 2
-    loop while i < (len of ints):
-        local lit is floor of ints[i]
-        if lit == 0:
-            if (len of state.current) == 0:
-                _add_parse_error of [state.errors, "empty clause (a 0 with no preceding literals)"]
-            append of [state.clauses, state.current]
-            state.current is []
-        else:
-            append of [state.current, lit]
-            local v is lit
-            if v < 0:
-                v is 0 - v
-            if v > state.max_var:
-                state.max_var is v
-        i += 1
-
-    return _finish_parse_state of state
+# How files begin that are no DIMACS text but may contain one.
+_DIMACS_OTHER_FILES is [
+    ["\x1f\x8b", "this file is compressed with gzip; decompress it first"],
+    ["\xfd7zXZ", "this file is compressed with xz; decompress it first"],
+    ["BZh", "this file is compressed with bzip2; decompress it first"],
+    ["\x28\xb5\x2f\xfd", "this file is compressed with zstd; decompress it first"],
+    ["\xef\xbb\xbf", "this file starts with a byte order mark; remove it first"]
+]
 
 define parse_dimacs_file(path) as:
-    local text is read_text of path
-    return parse_dimacs_text of text
+    return parse_dimacs_text of (read_text of [path, _DIMACS_MAX_BYTES])
 
-define parse_dimacs_file_scan(path) as:
-    local text is read_text of path
-    return parse_dimacs_text_scan of text
+define parse_dimacs_text(text) as:
+    local cnf is {
+        "ok": false,
+        "errors": [],
+        "nvars": 0,
+        "nclauses": 0,
+        "clauses": null
+    }
+    for other in _DIMACS_OTHER_FILES:
+        if starts_with of [text, other[0]]:
+            append of [cnf.errors, f"line 1: {other[1]}"]
+            return cnf
+    if contains of [text, chr of 0]:
+        append of [cnf.errors, "line 1: this is not a text file"]
+        return cnf
+    local header is _dimacs_header of [cnf, text]
+    if header != null:
+        local pieces is _dimacs_body of [cnf, text, header.next]
+        if (len of cnf.errors) == 0:
+            _dimacs_check of [cnf, text, header, pieces]
+    if (len of cnf.errors) == 0:
+        cnf.ok is true
+    else:
+        cnf.clauses is null
+    return cnf
 
-define parse_dimacs_file_tokens(path) as:
-    local text is read_text of path
-    return parse_dimacs_text_tokens of text
+define _dimacs_error(cnf, line, message) as:
+    if (len of cnf.errors) < _DIMACS_MAX_ERRORS:
+        append of [cnf.errors, f"line {line}: {message}"]
+    elif (len of cnf.errors) == _DIMACS_MAX_ERRORS:
+        append of [cnf.errors, "and more"]
+    return null
 
-define parse_dimacs_file_ints(path) as:
-    local text is read_text of path
-    return parse_dimacs_text_ints of text
+# A word from the input as an error message shows it: cut short, and with
+# nothing a terminal would act on.
+define _dimacs_shown(word) as:
+    local shown is ""
+    local i is 0
+    loop while i < (len of word) and i < 24:
+        local ch is char_at of [word, i]
+        if ch < " " or ch > "~":
+            ch is "?"
+        shown is shown + ch
+        i += 1
+    if (len of word) > 24:
+        shown is shown + "..."
+    return "'" + shown + "'"
 
-define assert_dimacs_ok(parsed) as:
-    if parsed.ok == 0:
-        for err in parsed.errors:
-            print of f"c DIMACS parse error: {err}"
-        assert of [0, "DIMACS parse diagnostics failed"]
-    return 1
+# The line number of an offset in the text.
+define _dimacs_line(text, offset) as:
+    local line is 1
+    local from is 0
+    loop while from < offset:
+        local stop is min of [from + _DIMACS_STEP, offset]
+        local part is text[from:stop]
+        line += (len of part) - (len of (str_replace of [part, "\n", ""]))
+        from is stop
+    return line
 
-define assert_dimacs_same(label, left, right) as:
-    assert of [left.nvars == right.nvars, f"{label}: nvars mismatch"]
-    assert of [left.declared_vars == right.declared_vars, f"{label}: declared vars mismatch"]
-    assert of [left.declared_clauses == right.declared_clauses, f"{label}: declared clauses mismatch"]
-    assert of [left.max_var == right.max_var, f"{label}: max var mismatch"]
-    assert of [left.ok == right.ok, f"{label}: ok mismatch"]
-    assert of [left.error_count == right.error_count, f"{label}: error count mismatch"]
-    assert of [(len of left.clauses) == (len of right.clauses), f"{label}: clause count mismatch"]
-    for ci in range of (len of left.clauses):
-        local lc is left.clauses[ci]
-        local rc is right.clauses[ci]
-        assert of [(len of lc) == (len of rc), f"{label}: clause length mismatch"]
-        for li in range of (len of lc):
-            assert of [lc[li] == rc[li], f"{label}: literal mismatch"]
-    return 1
+define _dimacs_no_header(cnf, line_number, line) as:
+    _dimacs_error of [cnf, line_number, f"expected the problem line 'p cnf VARIABLES CLAUSES', found {_dimacs_shown of line}"]
+
+# scan_ints treats two characters as white space that trim does not.
+define _dimacs_blanks(piece) as:
+    for blank in [chr of 11, chr of 12]:
+        if contains of [piece, blank]:
+            piece is str_replace of [piece, blank, " "]
+    return piece
+
+# Find the problem line, "p cnf VARIABLES CLAUSES". Returns its line number,
+# its clause count and the offset after it, or null.
+define _dimacs_header(cnf, text) as:
+    local size is len of text
+    local from is 0
+    local line_number is 0
+    loop while from < size:
+        local stop is index_of of [text, "\n", from]
+        if stop < 0:
+            stop is size
+        line_number += 1
+        local line is trim of (_dimacs_blanks of text[from:stop])
+        from is stop + 1
+        # The words of a line can take a hundred times its size. So first count
+        # what is not blank, which the four of the problem line keep short.
+        if (len of line) > 1000 and not (starts_with of [line, "c"]):
+            local inked is line
+            for blank in [" ", "\t", "\r"]:
+                if contains of [inked, blank]:
+                    inked is str_replace of [inked, blank, ""]
+            if (len of inked) > 1000:
+                _dimacs_no_header of [cnf, line_number, line]
+                return null
+        local words is []
+        try:
+            words is scan_int_tokens of [line, "c"]
+        catch e:
+            if e.kind != "value":
+                throw of e
+            _dimacs_error of [cnf, line_number, "a number is too large"]
+            return null
+        # nothing is left of blank lines and comments
+        if (len of words) > 0:
+            if (len of words) == 4:
+                if words[0][0] == "p" and words[1][0] == "cnf" and words[2][5] == 1 and words[3][5] == 1:
+                    if words[2][6] > _DIMACS_MAX_VARS:
+                        _dimacs_error of [cnf, line_number, "too many variables"]
+                        return null
+                    if words[2][6] >= 0 and words[3][6] >= 0:
+                        cnf.nvars is words[2][6]
+                        return {"line": line_number, "nclauses": words[3][6], "next": from}
+            _dimacs_no_header of [cnf, line_number, line]
+            return null
+    _dimacs_error of [cnf, max of [line_number, 1], "the problem line 'p cnf VARIABLES CLAUSES' is missing"]
+    return null
+
+# The number of words in a piece of text, comment lines left out, unless the
+# piece goes on with a line (`within`), which is then no comment. It is higher
+# than the number of integers when a word is none, and must never be lower:
+# that would hide a word scan_ints skipped. So this must know all of its white
+# space. It makes no list of the words, which would take fifty times the text.
+define _dimacs_count_words(piece, within) as:
+    local plain is _dimacs_blanks of piece
+    if within == 0 and (contains of [plain, "c"]):
+        plain is join of [[line for line in (split of [plain, "\n"]) if not (starts_with of [trim of line, "c"])], " "]
+    for blank in ["\n", "\r", "\t"]:
+        if contains of [plain, blank]:
+            plain is str_replace of [plain, blank, " "]
+    loop while contains of [plain, "  "]:
+        plain is str_replace of [plain, "  ", " "]
+    plain is trim of plain
+    if plain == "":
+        return 0
+    return (len of plain) - (len of (str_replace of [plain, " ", ""])) + 1
+
+# The first blank from `at` on and before `limit`, or `limit`. It looks at a
+# piece at a time, so that a long line costs no more than its length.
+define _dimacs_blank_after(text, at, limit) as:
+    loop while at < limit:
+        local window is _dimacs_blanks of text[at:(min of [limit, at + _DIMACS_STEP])]
+        local found is -1
+        for blank in [" ", "\t", "\r"]:
+            local k is index_of of [window, blank]
+            if k >= 0 and (found < 0 or k < found):
+                found is k
+        if found >= 0:
+            return at + found
+        at += _DIMACS_STEP
+    return limit
+
+# Whether the text from `start` to `limit` is blank or a comment, a piece at a
+# time: a comment is a line whose first word begins with c.
+define _dimacs_blank_or_comment(text, start, limit) as:
+    loop while start < limit:
+        local seen is trim of (_dimacs_blanks of text[start:(min of [limit, start + _DIMACS_STEP])])
+        if seen != "":
+            return starts_with of [seen, "c"]
+        start += _DIMACS_STEP
+    return true
+
+# Whether all that follows the line "%" of a SATLIB formula, from `from`, is a
+# 0, blank lines and comments. It stops at the first word too many.
+define _dimacs_satlib_end(text, from) as:
+    local size is len of text
+    local seen is ""
+    loop while from < size:
+        local stop is index_of of [text, "\n", from]
+        if stop < 0:
+            stop is size
+        local kept is trim of (_dimacs_blanks of text[from:stop])
+        if not (starts_with of [kept, "c"]):
+            seen is seen + kept
+            if seen != "" and seen != "0":
+                return false
+        from is stop + 1
+    return true
+
+# Read the literals and the 0s after `from` into cnf.clauses. Returns, for
+# each piece of text, its offset, the number of literals before it, whether it
+# goes on with a line, and its end; or null after an error.
+#
+# A piece ends with the first line end after _DIMACS_STEP bytes. If that line
+# goes on for more than another _DIMACS_STEP, the piece ends at a blank in it
+# instead, because the words of a piece can take a hundred times its size. The
+# rest of the line is then skipped if it is a comment, and otherwise read in
+# pieces that go on with it: without looking for comments, which would take a
+# word that begins with c for one.
+define _dimacs_body(cnf, text, from) as:
+    local size is len of text
+    local lits is buffer of 1024
+    local used is 0
+    local pieces is []
+    local ended is 0
+    # the end of the line that is cut into pieces, or -1
+    local line_end is -1
+    loop while from < size and ended == 0:
+        local within is 0
+        local stop is 0
+        if line_end >= 0:
+            within is 1
+            stop is line_end
+        else:
+            stop is from + _DIMACS_STEP
+            if stop < size:
+                stop is index_of of [text, "\n", stop]
+            if stop < 0 or stop > size:
+                stop is size
+            if stop - from > 2 * _DIMACS_STEP:
+                line_end is stop
+        if line_end >= 0 and line_end - from > 2 * _DIMACS_STEP:
+            stop is _dimacs_blank_after of [text, from + _DIMACS_STEP, line_end]
+        local piece is text[from:stop]
+        # what is cut off the last line of the piece, or -1
+        local cut_end is -1
+        if line_end >= 0 and stop < line_end:
+            cut_end is line_end
+        # scan_ints skips comment lines, and words that are not integers. If
+        # it finds as many integers as there are words, it skipped none.
+        local found is null
+        try:
+            if within == 1:
+                found is scan_ints of piece
+            else:
+                found is scan_ints of [piece, "c"]
+        catch e:
+            if e.kind != "value":
+                throw of e
+        if found != null:
+            if (len of found) != (_dimacs_count_words of [piece, within]):
+                found is null
+        if found == null:
+            local read is _dimacs_words of [cnf, text, piece, from, within, cut_end]
+            if (len of cnf.errors) > 0:
+                return null
+            found is read.found
+            ended is read.ended
+        local count is len of found
+        if used + count > (len of lits):
+            local cells is min of [2 * (used + count), _DIMACS_MAX_CELLS]
+            if used + count > cells:
+                append of [pieces, [from, used, within, stop]]
+                local over is _dimacs_find of [text, pieces, cells]
+                _dimacs_error of [cnf, over.line, f"more than {cells} literals and clause ends"]
+                return null
+            local grown is buffer of cells
+            buf_copy of [lits, 0, grown, 0, used]
+            lits is grown
+        if count > 0:
+            buf_copy of [buf_from_list of found, 0, lits, used, count]
+        append of [pieces, [from, used, within, stop]]
+        used += count
+        from is stop + 1
+        if cut_end < 0:
+            line_end is -1
+        elif within == 0:
+            # the line was cut for the first time: where does it begin?
+            local parts is split of [piece, "\n"]
+            local start is stop - (len of parts[(len of parts) - 1])
+            if _dimacs_blank_or_comment of [text, start, line_end]:
+                from is line_end + 1
+                line_end is -1
+    cnf.clauses is buffer of used
+    buf_copy of [lits, 0, cnf.clauses, 0, used]
+    return pieces
+
+# Read one piece line by line and report every word that is not an integer,
+# until there are enough errors. `ended` is 1 after a "%" line that ends the
+# formula. `within` and `cut_end` are as in _dimacs_body.
+define _dimacs_words(cnf, text, piece, from, within, cut_end) as:
+    local found is []
+    local first is null
+    local index is 0
+    local offset is from
+    local percent is 0
+    local lines is split of [piece, "\n"]
+    for line in lines:
+        if (len of cnf.errors) > _DIMACS_MAX_ERRORS:
+            break
+        local leading is within == 0 or index > 0
+        local words is []
+        local problems is []
+        try:
+            if leading:
+                words is scan_int_tokens of [line, "c"]
+            else:
+                words is scan_int_tokens of line
+        catch e:
+            if e.kind != "value":
+                throw of e
+            append of [problems, "a number is too large"]
+        offset += (len of line) + 1
+        if leading and (len of words) > 0:
+            if words[0][0] == "p":
+                append of [problems, "a second problem line"]
+                words is []
+            elif words[0][0] == "%" and (len of words) == 1 and percent == 0:
+                # a line that is cut off goes on after the piece
+                local after is offset
+                local whole is true
+                if cut_end >= 0 and index == (len of lines) - 1:
+                    whole is (trim of (_dimacs_blanks of text[(offset - 1):cut_end])) == ""
+                    after is cut_end + 1
+                if whole:
+                    percent is 1
+                    if _dimacs_satlib_end of [text, after]:
+                        return {"found": found, "ended": 1}
+                    append of [problems, "'%' ends a SATLIB formula, but more than a 0 follows"]
+                    words is []
+        for word in words:
+            if word[5] == 1:
+                append of [found, word[6]]
+            elif (len of problems) <= _DIMACS_MAX_ERRORS:
+                append of [problems, f"{_dimacs_shown of word[0]} is not an integer"]
+        for problem in problems:
+            if first == null:
+                first is _dimacs_line of [text, from]
+            _dimacs_error of [cnf, first + index, problem]
+        index += 1
+    return {"found": found, "ended": 0}
+
+# Compare the clauses with the problem line.
+define _dimacs_check(cnf, text, header, pieces) as:
+    local lits is cnf.clauses
+    local count is len of lits
+    local nclauses is 0
+    local size is 0.0
+    local empty is -1
+    local i is 0
+    loop while i < count:
+        if lits[i] == 0.0:
+            if size == 0.0 and empty < 0:
+                empty is i
+            nclauses += 1
+            size is 0.0
+        else:
+            size is 1.0
+        i += 1
+    cnf.nclauses is nclauses
+    local at is null
+    if count > 0:
+        if (buf_peak of [lits, 0, count]) > cnf.nvars:
+            i is 0
+            loop while (abs of lits[i]) <= cnf.nvars:
+                i += 1
+            at is _dimacs_find of [text, pieces, i]
+            _dimacs_error of [cnf, at.line, f"literal {at.value} is outside the {cnf.nvars} declared variables"]
+    if size != 0.0:
+        at is _dimacs_find of [text, pieces, count - 1]
+        _dimacs_error of [cnf, at.line, "the last clause does not end with 0"]
+    elif nclauses != header.nclauses:
+        local hint is ""
+        if empty >= 0:
+            at is _dimacs_find of [text, pieces, empty]
+            hint is f"; the 0 on line {at.line} ends a clause with no literals"
+        _dimacs_error of [cnf, header.line, f"the problem line declares {header.nclauses} clauses, but {nclauses} follow{hint}"]
+    return null
+
+# The line and the value of a literal or 0, given how many come before it.
+# The piece that holds it is read again, a line at a time.
+define _dimacs_find(text, pieces, before) as:
+    local k is (len of pieces) - 1
+    loop while pieces[k][1] > before:
+        k -= 1
+    local from is pieces[k][0]
+    local within is pieces[k][2]
+    local end is pieces[k][3]
+    local left is before - pieces[k][1]
+    local line is _dimacs_line of [text, from]
+    loop while 1:
+        local stop is index_of of [text, "\n", from]
+        if stop < 0 or stop > end:
+            stop is end
+        local found is null
+        if within == 1:
+            found is scan_ints of text[from:stop]
+        else:
+            found is scan_ints of [text[from:stop], "c"]
+        if left < (len of found):
+            return {"line": line, "value": found[left]}
+        left -= len of found
+        line += 1
+        from is stop + 1
+        within is 0
+
+# Clauses as a list of lists of literals. `clauses` can also be such a list
+# already.
+define clause_lists(clauses) as:
+    if (type of clauses) == "list":
+        return clauses
+    local lists is []
+    local clause is []
+    local i is 0
+    loop while i < (len of clauses):
+        local literal is floor of clauses[i]
+        if literal == 0:
+            append of [lists, clause]
+            clause is []
+        else:
+            append of [clause, literal]
+        i += 1
+    if (len of clause) > 0:
+        throw of {"kind": "value", "message": "the last clause does not end with 0"}
+    return lists
+
+# The DIMACS text of a formula. `clauses` is a list of lists of literals or a
+# buffer with a 0 after each clause.
+define dimacs_text(nvars, clauses) as:
+    local lists is clause_lists of clauses
+    local text is text_builder_new of null
+    text_builder_append_line of [text, f"p cnf {nvars} {len of lists}"]
+    local index is 0
+    for clause in lists:
+        for literal in clause:
+            if literal == 0 or (abs of literal) > nvars or (literal % 1) != 0:
+                throw of {"kind": "value", "message": f"clause {index} has literal {literal}, outside 1..{nvars}"}
+            text_builder_append of [text, f"{floor of literal} "]
+        text_builder_append_line of [text, "0"]
+        index += 1
+    return text_builder_to_string of text

@@ -1,0 +1,5 @@
+c The second clause has no literals. Simplifiers write one for a formula they
+c have found unsatisfiable.
+p cnf 2 2
+1 2 0
+0

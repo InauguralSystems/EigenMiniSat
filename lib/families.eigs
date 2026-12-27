@@ -1,0 +1,192 @@
+# Generated formula families, for the tests and benchmarks.
+#
+# Every generator returns {name, nvars, clauses, expected}. `clauses` is a
+# list of lists of DIMACS literals, `expected` is "SAT", "UNSAT" or, for the
+# random family, null.
+
+define _family(name, nvars, clauses, expected) as:
+    return {"name": name, "nvars": nvars, "clauses": clauses, "expected": expected}
+
+# x1, x1 -> x2, ..., and xn or its negation: solved by unit propagation.
+define chain_case(n, contradictory) as:
+    local clauses is [[1]]
+    for v in range of [1, n]:
+        append of [clauses, [0 - v, v + 1]]
+    if contradictory != 0:
+        append of [clauses, [0 - n]]
+        return _family of [f"chain-unsat-{n}", n, clauses, "UNSAT"]
+    append of [clauses, [n]]
+    return _family of [f"chain-sat-{n}", n, clauses, "SAT"]
+
+# x1 -> x2, x2 -> x3, ..., not all of them are true, and x1. The n literals of
+# the long clause become false in the order in which they stand there, the
+# worst case for a solver that looks for another literal to watch. x1 comes
+# last, or this would be solved while it is read.
+define chain_clause_case(n) as:
+    local clauses is [[0 - v, v + 1] for v in range of [1, n]]
+    append of [clauses, [0 - v for v in range of [1, n + 1]]]
+    append of [clauses, [1]]
+    return _family of [f"chain-clause-{n}", n, clauses, "UNSAT"]
+
+# Implications right and down a grid, from the first cell to the last.
+define grid_implication_case(rows, cols, contradictory) as:
+    local clauses is [[1]]
+    local last is rows * cols
+    for r in range of rows:
+        for c in range of cols:
+            local v is r * cols + c + 1
+            if c + 1 < cols:
+                append of [clauses, [0 - v, v + 1]]
+            if r + 1 < rows:
+                append of [clauses, [0 - v, v + cols]]
+    if contradictory != 0:
+        append of [clauses, [0 - last]]
+        return _family of [f"grid-unsat-{rows}x{cols}", last, clauses, "UNSAT"]
+    append of [clauses, [last]]
+    return _family of [f"grid-sat-{rows}x{cols}", last, clauses, "SAT"]
+
+# Long clauses with a mix of signs. With a width of 2 or more, each has a
+# positive literal, so they are easily satisfied.
+define wide_clause_case(nvars, width, groups) as:
+    local clauses is []
+    for g in range of groups:
+        local clause is []
+        for i in range of width:
+            local literal is ((g * width + i) % nvars) + 1
+            if ((g + i) % 3) == 1:
+                literal is 0 - literal
+            append of [clause, literal]
+        append of [clauses, clause]
+    return _family of [f"wide-{nvars}-{width}-{groups}", nvars, clauses, "SAT"]
+
+# Four of the eight clauses over each of `repeats` separate triples. Despite
+# the name this is no XOR constraint, and it closes without a conflict: it is
+# the easy control beside the Tseitin family, not a parity benchmark.
+define xor_triangle_case(repeats) as:
+    local clauses is []
+    for r in range of repeats:
+        local a is r * 3 + 1
+        local b is a + 1
+        local c is a + 2
+        append of [clauses, [a, b, c]]
+        append of [clauses, [0 - a, b, c]]
+        append of [clauses, [a, 0 - b, c]]
+        append of [clauses, [a, b, 0 - c]]
+    return _family of [f"xor-triangle-{repeats}", repeats * 3, clauses, "SAT"]
+
+# Every pigeon in exactly one hole, no hole with two pigeons. With more
+# pigeons than holes, resolution refutations need 2^Omega(holes) steps
+# (Haken 1985): hard because of counting.
+define pigeonhole_case(pigeons, holes) as:
+    local clauses is []
+    for p in range of pigeons:
+        append of [clauses, [p * holes + h + 1 for h in range of holes]]
+    for p in range of pigeons:
+        for h in range of holes:
+            for other in range of [h + 1, holes]:
+                append of [clauses, [0 - (p * holes + h + 1), 0 - (p * holes + other + 1)]]
+    for h in range of holes:
+        for p in range of pigeons:
+            for other in range of [p + 1, pigeons]:
+                append of [clauses, [0 - (p * holes + h + 1), 0 - (other * holes + h + 1)]]
+    local expected is "SAT"
+    if pigeons > holes:
+        expected is "UNSAT"
+    return _family of [f"pigeonhole-{pigeons}-{holes}", pigeons * holes, clauses, expected]
+
+# Color a complete graph. The same family as pigeonhole with other names:
+# nodes are pigeons and colors are holes.
+define complete_graph_color_case(nodes, colors) as:
+    local clauses is []
+    for node in range of nodes:
+        append of [clauses, [node * colors + color + 1 for color in range of colors]]
+        for color in range of colors:
+            for other in range of [color + 1, colors]:
+                append of [clauses, [0 - (node * colors + color + 1), 0 - (node * colors + other + 1)]]
+    for node in range of nodes:
+        for other in range of [node + 1, nodes]:
+            for color in range of colors:
+                append of [clauses, [0 - (node * colors + color + 1), 0 - (other * colors + color + 1)]]
+    local expected is "SAT"
+    if nodes > colors:
+        expected is "UNSAT"
+    return _family of [f"k{nodes}-{colors}color", nodes * colors, clauses, expected]
+
+# ---- Tseitin formulas on a torus: the hard parity family ----
+#
+# Every edge of a rows x cols torus is a variable, and every vertex fixes the
+# XOR of its four edges to the vertex's charge. With an odd total charge the
+# formula is unsatisfiable, and resolution refutations need size
+# 2^Omega(min(rows, cols)): the torus holds a square grid of that side, and the
+# formula on an n x n grid needs 2^Omega(n) (Dantchev and Riis 2001). Hard
+# because of parity, not counting. A change that helps this family and pigeonhole
+# helps in general; one that helps only pigeonhole exploits counting. With an
+# even charge the same graph is satisfiable, which makes it the control.
+#
+# Both sides must be 3 or more, or two edges of a vertex would be the same.
+
+define tseitin_vertex_edges(row, col, rows, cols) as:
+    local left is (col + cols - 1) % cols
+    local up is (row + rows - 1) % rows
+    return [
+        row * cols + col + 1,
+        row * cols + left + 1,
+        rows * cols + row * cols + col + 1,
+        rows * cols + up * cols + col + 1
+    ]
+
+# XOR of `edges` = charge, as one clause against each assignment of the
+# wrong parity.
+define tseitin_parity_clauses(edges, charge) as:
+    local clauses is []
+    for mask in range of (1 << (len of edges)):
+        if (popcount of mask) % 2 != charge:
+            local clause is []
+            local bits is mask
+            for edge in edges:
+                if (bits & 1) == 1:
+                    append of [clause, 0 - edge]
+                else:
+                    append of [clause, edge]
+                bits is bits >> 1
+            append of [clauses, clause]
+    return clauses
+
+define tseitin_torus_case(rows, cols, charge_odd) as:
+    rows is max of [rows, 3]
+    cols is max of [cols, 3]
+    local clauses is []
+    for row in range of rows:
+        for col in range of cols:
+            local charge is 0
+            if charge_odd != 0 and row == 0 and col == 0:
+                charge is 1
+            for clause in (tseitin_parity_clauses of [tseitin_vertex_edges of [row, col, rows, cols], charge]):
+                append of [clauses, clause]
+    if charge_odd != 0:
+        return _family of [f"tseitin-torus-{rows}x{cols}-odd", 2 * rows * cols, clauses, "UNSAT"]
+    return _family of [f"tseitin-torus-{rows}x{cols}-even", 2 * rows * cols, clauses, "SAT"]
+
+# ---- Random 3-SAT ----
+
+# A random whole number from low to high. The builtin random_int does not serve
+# here: it uses the lowest bits of its generator, so with two values to choose
+# from, only four sequences exist for all seeds (EigenScript#3310).
+define random_between(low, high) as:
+    return low + (floor of ((random of null) * (high - low + 1)))
+
+# Three different variables per clause. About 4.27 clauses per variable is
+# the ratio where half the formulas are satisfiable and all are hardest.
+define random_3sat_case(nvars, nclauses, seed) as:
+    seed_random of seed
+    local clauses is []
+    loop while (len of clauses) < nclauses:
+        local clause is []
+        loop while (len of clause) < 3:
+            local v is random_between of [1, nvars]
+            if not (list_contains of [clause, v]) and not (list_contains of [clause, 0 - v]):
+                if (random_between of [0, 1]) == 0:
+                    v is 0 - v
+                append of [clause, v]
+        append of [clauses, clause]
+    return _family of [f"random-3sat-{nvars}-{seed}", nvars, clauses, null]

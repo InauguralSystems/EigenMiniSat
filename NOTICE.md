@@ -1,20 +1,38 @@
 # Notices
 
-EigenMiniSat is a benchmark-oriented EigenScript port target for MiniSat-style
-SAT solving.
+EigenMiniSat is under the MIT license in [LICENSE](LICENSE). One function comes
+from another project.
 
-The upstream reference is MiniSat 2.2:
+## MiniSat
 
-- Homepage: https://minisat.se/
-- Source: https://github.com/niklasso/minisat
-- License: MIT
+`_cdcl_luby` in [`lib/solver.eigs`](lib/solver.eigs) follows `luby()` in
+`core/Solver.cc` of [MiniSat](https://github.com/niklasso/minisat) 2.2. The
+solver also uses methods that MiniSat made common, such as activity-ordered
+decisions and recursive clause minimization; that code was written for
+EigenScript and is not a translation.
 
-MiniSat copyright notice:
+MiniSat's license:
 
+```
 MiniSat -- Copyright (c) 2003-2006, Niklas Een, Niklas Sorensson
-Copyright (c) 2007-2010 Niklas Sorensson
+           Copyright (c) 2007-2010  Niklas Sorensson
 
-This repository starts with an EigenScript DPLL baseline and benchmark harness.
-As the port grows closer to MiniSat's core CDCL implementation, files derived
-from upstream MiniSat should retain the upstream notice.
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
 
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```

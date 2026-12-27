@@ -1,0 +1,202 @@
+# The DIMACS reader and writer (lib/dimacs.eigs) on small texts.
+# tests/fuzz_dimacs.py compares it with an independent reader.
+
+import harness
+load_file of "../lib/dimacs.eigs"
+
+harness.start of "DIMACS"
+
+define error_of(action) as:
+    try:
+        action of null
+    catch e:
+        return f"{e.kind}: {e.message}"
+    return "no error"
+
+# ---- Accepted ----
+
+# All of these are the same formula.
+local same is [
+    ["plain", "p cnf 3 2\n1 -2 0\n3 0\n"],
+    ["no newline at the end", "p cnf 3 2\n1 -2 0\n3 0"],
+    ["CRLF line ends", "c hi\r\np cnf 3 2\r\n1 -2 0\r\n3 0\r\n"],
+    ["tabs, blanks and empty lines", "  p \t cnf  3   2  \n\n 1\t-2  0  \n   3 0   \n\n"],
+    ["other white space", "p cnf 3 2\n1" + (chr of 12) + "-2" + (chr of 11) + "0\r3 0\n"],
+    ["comments anywhere", "c a\nc b\np cnf 3 2\nc 1 2 3 0\n1 -2 0\n  c x\n3 0\ncnf\n"],
+    ["a clause over several lines", "p cnf 3 2\n1\n-2\n0 3\n0\n"],
+    ["two clauses on one line", "p cnf 3 2\n1 -2 0 3 0\n"],
+    ["signs and leading zeros", "p cnf 3 2\n+1 -02 0\n003 0\n"],
+    ["a SATLIB trailer", "p cnf 3 2\n1 -2 0\n3 0\n%\n0\n\n"],
+    ["a SATLIB trailer with CRLF", "p cnf 3 2\r\n1 -2 0\r\n3 0\r\n%\r\n0\r\n"],
+    ["half a SATLIB trailer", "p cnf 3 2\n1 -2 0\n3 0\n % \n\n \n"],
+    ["other white space in a SATLIB trailer", "p cnf 3 2\n1 -2 0\n3 0\n%" + (chr of 11) + "\n" + (chr of 12) + "0\n"],
+    ["a SATLIB trailer cut short", "p cnf 3 2\n1 -2 0\n3 0\n%"],
+    ["comments after a SATLIB trailer", "p cnf 3 2\n1 -2 0\n3 0\n%\nc a\n0\n  c 1 0\n"],
+    ["a problem line with many blanks", "p" + (join of [[" " for i in range of 1100], ""]) + "cnf" + (join of [["\t" for i in range of 1100], ""]) + "3" + (join of [["\r" for i in range of 1100], ""]) + "2\n1 -2 0\n3 0\n"]
+]
+for row in same:
+    local cnf is parse_dimacs_text of row[1]
+    harness.check of [row[0], [cnf.ok, cnf.errors, cnf.nvars, cnf.nclauses, clause_lists of (coalesce of [cnf.clauses, []])], [true, [], 3, 2, [[1, -2], [3]]]]
+
+local none is parse_dimacs_text of "p cnf 5 0\n"
+harness.check of ["variables without clauses", [none.ok, none.nvars, none.nclauses, clause_lists of none.clauses], [true, 5, 0, []]]
+none is parse_dimacs_text of "p cnf 0 0\n"
+harness.check of ["no variables either", [none.ok, none.nvars, none.nclauses, clause_lists of none.clauses], [true, 0, 0, []]]
+
+# A simplifier writes an unsatisfiable formula with an empty clause.
+none is parse_dimacs_text of "p cnf 0 1\n0\n"
+harness.check of ["only an empty clause", [none.ok, none.nclauses, clause_lists of none.clauses], [true, 1, [[]]]]
+none is parse_dimacs_text of "p cnf 3 5\n0\n1 0 0\n-2\n0\n0\n"
+harness.check of ["empty clauses among others", [none.ok, none.nclauses, clause_lists of none.clauses], [true, 5, [[], [1], [], [-2], []]]]
+
+# ---- Refused, with the line ----
+
+local missing is "the problem line 'p cnf VARIABLES CLAUSES' is missing"
+local expected is "expected the problem line 'p cnf VARIABLES CLAUSES', found"
+local long is join of [[str of i for i in range of [2, 500]], " "]
+local refused is [
+    ["", [f"line 1: {missing}"]],
+    ["c a\nc b\n", [f"line 2: {missing}"]],
+    ["1 2 0\n", [f"line 1: {expected} '1 2 0'"]],
+    ["\nc x\np cnf 3\n1 0\n", [f"line 3: {expected} 'p cnf 3'"]],
+    ["p cnf 3 1 9\n1 0\n", [f"line 1: {expected} 'p cnf 3 1 9'"]],
+    ["p wcnf 3 1\n1 0\n", [f"line 1: {expected} 'p wcnf 3 1'"]],
+    ["x cnf 3 1\n1 0\n", [f"line 1: {expected} 'x cnf 3 1'"]],
+    ["p cnf -3 1\n1 0\n", [f"line 1: {expected} 'p cnf -3 1'"]],
+    ["p cnf 3 -1\n1 0\n", [f"line 1: {expected} 'p cnf 3 -1'"]],
+    ["p cnf three 1\n1 0\n", [f"line 1: {expected} 'p cnf three 1'"]],
+    ["p cnf 99999999999999999999 1\n1 0\n", ["line 1: a number is too large"]],
+    # a buffer would hold the next number as another one
+    ["p cnf 9007199254740992 1\n9007199254740993 0\n", ["line 1: too many variables"]],
+    ["p cnf 9007199254740991 1\n9007199254740993 0\n", ["line 2: literal 9007199254740993 is outside the 9007199254740991 declared variables"]],
+    ["p cnf 3 1\n1 0\np cnf 3 1\n1 0\n", ["line 3: a second problem line"]],
+    [f"c {long}\n  c {long}\np cnf 1 1 {long}\n", [f"line 3: {expected} 'p cnf 1 1 2 3 4 5 6 7 8 ...'"]],
+    ["p cnf 3 2\n1 x2 0\n3 0\n", ["line 2: 'x2' is not an integer"]],
+    ["p cnf 3 2\n1 2-3 0\n3 0\n", ["line 2: '2-3' is not an integer"]],
+    ["p cnf 3 2\n1 --2 0\n- 3 0\n", ["line 2: '--2' is not an integer", "line 3: '-' is not an integer"]],
+    ["p cnf 3 2\n1 2.0 0\n3e0 0\n", ["line 2: '2.0' is not an integer", "line 3: '3e0' is not an integer"]],
+    ["p cnf 3 2\n1 % 0\n3 0\n", ["line 2: '%' is not an integer"]],
+    ["p cnf 3 2\n1 0\n% 3 0\n", ["line 3: '%' is not an integer"]],
+    ["p cnf 3 2\n1 2 0\n99999999999999999999 0\n", ["line 3: a number is too large"]],
+    ["p cnf 3 2\n1 2 0\n9223372036854775807 0\n", ["line 3: literal 9223372036854775807 is outside the 3 declared variables"]],
+    ["p cnf 3 2\n1 2 0\n-4 0\n", ["line 3: literal -4 is outside the 3 declared variables"]],
+    ["p cnf 3 2\n1 2 0\n3\n", ["line 3: the last clause does not end with 0"]],
+    ["p cnf 3 3\n1 2 0\n3 0\n", ["line 1: the problem line declares 3 clauses, but 2 follow"]],
+    ["c\np cnf 3 1\n1 2 0\n3 0\n", ["line 2: the problem line declares 1 clauses, but 2 follow"]],
+    # a stray 0 would make any formula unsatisfiable (#83)
+    ["p cnf 3 2\n1 -2 0\n3 0\n0\n", ["line 1: the problem line declares 2 clauses, but 3 follow; the 0 on line 4 ends a clause with no literals"]],
+    ["c\np cnf 3 2\n1 -2 0 0\n3 0\n0\n", ["line 2: the problem line declares 2 clauses, but 4 follow; the 0 on line 3 ends a clause with no literals"]],
+    ["p cnf 3 1\n0\n1 -2 0\n", ["line 1: the problem line declares 1 clauses, but 2 follow; the 0 on line 2 ends a clause with no literals"]],
+    # nothing after the trailer is dropped without a word
+    ["p cnf 3 2\n1 -2 0\n3 0\n%\n0\nend of file\n", ["line 4: '%' ends a SATLIB formula, but more than a 0 follows", "line 6: 'end' is not an integer", "line 6: 'of' is not an integer", "line 6: 'file' is not an integer"]],
+    ["p cnf 1 1\n1 0\n%\n-1 0\n", ["line 3: '%' ends a SATLIB formula, but more than a 0 follows"]],
+    ["p cnf 1 1\n1 0\n%\n%\n0\n", ["line 3: '%' ends a SATLIB formula, but more than a 0 follows", "line 4: '%' is not an integer"]],
+    ["p cnf 1 1\n1 " + (chr of 0) + " 0\n", ["line 1: this is not a text file"]],
+    ["p cnf 1 1\n1 " + (chr of 27) + "[31mred 0\n", ["line 2: '?[31mred' is not an integer"]],
+    ["p cnf 1 1\n1 " + (join of [["ab" for i in range of 40], ""]) + " 0\n", ["line 2: 'abababababababababababab...' is not an integer"]]
+]
+for row in refused:
+    local cnf is parse_dimacs_text of row[0]
+    harness.check of [f"refused: {json_encode of row[0]}", cnf.errors, row[1]]
+    if cnf.ok != ((len of row[1]) == 0) or (cnf.clauses == null) != ((len of row[1]) > 0):
+        harness.fail of f"ok={cnf.ok} clauses={cnf.clauses} for {json_encode of row[0]}"
+
+for row in [["\x1f\x8b\x08\x00", "gzip"], ["\xfd7zXZ\x00", "xz"], ["BZh91AY", "bzip2"], ["\x28\xb5\x2f\xfd\x04", "zstd"]]:
+    harness.check of [f"a {row[1]} file", (parse_dimacs_text of row[0]).errors, [f"line 1: this file is compressed with {row[1]}; decompress it first"]]
+harness.check of ["a byte order mark", (parse_dimacs_text of "\xef\xbb\xbfp cnf 1 1\n1 0\n").errors, ["line 1: this file starts with a byte order mark; remove it first"]]
+
+# A word that is no integer must be seen whatever white space precedes it.
+for code in [9, 10, 11, 12, 13, 32]:
+    local cnf is parse_dimacs_text of ("p cnf 3 1\n1" + (chr of code) + "x2 3 0\n")
+    harness.check of [f"a bad word after character {code}", [cnf.ok, len of cnf.errors, ends_with of [join of [cnf.errors, " "], "'x2' is not an integer"]], [false, 1, true]]
+
+local many is parse_dimacs_text of ("p cnf 3 1\n" + (join of [["x y z" for i in range of 9], "\n"]))
+harness.check of ["ten messages, and a note that there are more", many.errors[9:], ["line 5: 'x' is not an integer", "and more"]]
+
+# ---- Line numbers and counts across the pieces a long text is read in ----
+
+local size is 30000
+local lines is [f"{i} -{i + 1} 0" for i in range of [1, size]]
+lines[20000] is "c a comment\n" + lines[20000]
+local long is f"p cnf {size} {size - 1}\n" + (join of [lines, "\n"]) + "\n"
+local read is parse_dimacs_text of long
+local clauses is clause_lists of read.clauses
+harness.check of ["a long text", [read.ok, read.nclauses, len of clauses, clauses[0], clauses[size - 2]], [true, size - 1, size - 1, [1, -2], [size - 1, 0 - size]]]
+harness.check of ["an unknown word in it", (parse_dimacs_text of (str_replace of [long, "\n25000 ", "\n25000x "])).errors, ["line 25002: '25000x' is not an integer"]]
+harness.check of ["one in its last line", (parse_dimacs_text of (long + "x")).errors, [f"line {size + 2}: 'x' is not an integer"]]
+harness.check of ["a literal outside the variables", (parse_dimacs_text of (str_replace of [long, "\n25000 ", "\n-30001 "])).errors, ["line 25002: literal -30001 is outside the 30000 declared variables"]]
+
+# ---- Long lines, which are read in pieces too ----
+
+define summary_of(cnf) as:
+    local first is null
+    if (len of cnf.errors) > 0:
+        first is cnf.errors[0]
+    return [cnf.ok, first, cnf.nvars, cnf.nclauses, clause_lists of (coalesce of [cnf.clauses, []])]
+
+# A piece of a byte or a few makes nearly every line long. Every size of piece
+# must read a text the same way. The size is set here, at the top level: in a
+# function, _DIMACS_STEP is ... would set a new local (EigenScript#3234).
+local texts is [
+    "p cnf 12 1\n1 2 3 4 5 6 7 8 9 10 11 12 0\n",
+    "p cnf 3 2\n1 2 0 -1 3 0\n",
+    "p cnf 3 1\n1 c2 3 0\n",
+    "p cnf 3 1\n1 2 cx 0\n",
+    "p cnf 2 1\nc 1 2 0 a long comment\n1 2 0\n",
+    "p cnf 2 1\n      c 1 2 0\n1 2 0\n",
+    "p cnf 2 1\n      \n1 2 0\n",
+    "p cnf 2 1\n1 2 0\n%\n0\n",
+    "p cnf 2 1\n1 2 0\n% 0\n",
+    "p cnf 2 1\n1 2 0\n%           \n0\n",
+    "p cnf 2 1\n1 2 0\n%  \t 0  \n",
+    "p cnf 2 1\n1 2 0 p cnf 2 1\n",
+    "p cnf 2 1\n1 2 3 0\n",
+    "p cnf 2 2\n1 2 0 0\n",
+    "p cnf 2 1\n1 2\n",
+    "p cnf 2 1\n1     2      0     \n",
+    "p cnf 2 1\n1\t2\t0\n",
+    "p cnf 2 1\n1 99999999999999999999 0\n",
+    "p cnf 2 1\n1 -00000000000000000002 0\n"
+]
+local wholes is [summary_of of (parse_dimacs_text of text) for text in texts]
+local step is _DIMACS_STEP
+for size in [1, 2, 3, 7]:
+    _DIMACS_STEP is size
+    local index is 0
+    for text in texts:
+        harness.check of [f"text {index} in pieces of {size}", summary_of of (parse_dimacs_text of text), wholes[index]]
+        index += 1
+_DIMACS_STEP is 1
+harness.check of ["a word that begins with c, inside a line", (summary_of of (parse_dimacs_text of texts[2]))[1], "line 2: 'c2' is not an integer"]
+harness.check of ["a long comment", summary_of of (parse_dimacs_text of texts[4]), [true, null, 2, 1, [[1, 2]]]]
+harness.check of ["a line % with more on it", (summary_of of (parse_dimacs_text of texts[8]))[1], "line 3: '%' is not an integer"]
+harness.check of ["a line % with blanks after it", (summary_of of (parse_dimacs_text of texts[9]))[0:2], [true, null]]
+_DIMACS_STEP is step
+
+# ---- Writing ----
+
+harness.check of ["written text", dimacs_text of [3, [[1, -2], [3]]], "p cnf 3 2\n1 -2 0\n3 0\n"]
+harness.check_true of ["a buffer is written the same way", (dimacs_text of [read.nvars, read.clauses]) == (str_replace of [long, "c a comment\n", ""])]
+harness.check of ["nothing to write", dimacs_text of [0, []], "p cnf 0 0\n"]
+harness.check of ["clause_lists of lists", clause_lists of ([[1], []]), [[1], []]]
+harness.check of ["a buffer that ends inside a clause", error_of of (() => clause_lists of (buf_from_list of [1, 0, 2])), "value: the last clause does not end with 0"]
+for literal in [0, 1.5, 4, -4]:
+    harness.check of [f"no text for literal {literal}", error_of of (() => dimacs_text of [3, [[1], [2, literal]]]), f"value: clause 1 has literal {literal}, outside 1..3"]
+
+# ---- Files ----
+
+local file is mktemp of null
+write_text of [file, long]
+harness.check_true of ["a file reads like its text", (parse_dimacs_file of file) == (parse_dimacs_text of long)]
+remove_file of file
+harness.check of ["a missing file", error_of of (() => parse_dimacs_file of "no/such.cnf"), "io: read_text: 'no/such.cnf': No such file or directory"]
+
+# ---- A formula with more literals than a buffer holds ----
+
+local most is _DIMACS_MAX_CELLS
+_DIMACS_MAX_CELLS is 50000
+harness.check of ["too many literals", (parse_dimacs_text of long).errors, ["line 16668: more than 50000 literals and clause ends"]]
+harness.check of ["a number that is too large as well", (parse_dimacs_text of (str_replace of [long, "\n16600 ", "\n99999999999999999999 "])).errors, ["line 16601: a number is too large"]]
+_DIMACS_MAX_CELLS is most
+
+harness.finish of null

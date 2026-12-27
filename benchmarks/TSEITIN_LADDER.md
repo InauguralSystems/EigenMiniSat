@@ -5,16 +5,28 @@ Predictions below are committed ahead of the run so the result can falsify
 them. Do not edit the predictions after reading results — append an outcome
 section instead.
 
+> **2026-12-24:** version 0.2.0 replaced the solver. Its counters are **regime
+> D**, in the [last section](#regime-d-version-020). Everything before that
+> section is about earlier versions; commit 4a360f0 is the last one that has
+> their options and scripts. Two corrections for all of them: `max_level`, which
+> the text calls depth, is the deepest decision level of the search and not the
+> depth of a refutation. And the lower bound for tori is not Urquhart's (1987),
+> which is for formulas on expander graphs, and a torus is none. A torus holds a
+> square grid of its smaller side, and the formula on an n x n grid needs
+> refutations of size 2^Omega(n) (Dantchev and Riis, FOCS 2001). So the bound
+> 2^Omega(min(rows, cols)) and the two axes below stand.
+
 > **2026-07-30:** every counter in this document up to the *Post-soundness-fix
 > status* section at the bottom was measured on the pre-fix solver (#74,
 > `clause_locked`). Read that section before comparing against any number here.
 
 > **2026-08-11 — READ THIS FIRST.** This document is chronological and its
-> counters span **three regimes**: A (pre-`clause_locked`), B (ALL-OLD:
-> post-`clause_locked`, pre-#84/#85/#86), and C (current defaults). A figure's
+> counters span **three regimes**, not counting regime D: A
+> (pre-`clause_locked`), B (ALL-OLD: post-`clause_locked`, pre-#84/#85/#86),
+> and C (the defaults from then until 0.2.0). A figure's
 > section position is NOT a reliable regime label. The regime table and the
-> current record live in **"Re-measurement complete — 2026-08-11"** at the
-> bottom; the flat 4x4→4x5 multiplier alone is x5.77 (A), x5.06 (B), or
+> record of A to C live in **"Re-measurement complete — 2026-08-11"**, before
+> the last section; the flat 4x4→4x5 multiplier alone is x5.77 (A), x5.06 (B), or
 > x1.42 (C) depending on regime. Cite nothing from the middle of this document
 > without checking that section.
 
@@ -572,8 +584,8 @@ fixed, and all three change the search:
 - **#86** — the learnt DB was sized by a constant (4, +2 per reduce run) rather
   than against the instance.
 
-Re-measured on the same instance and binary, options-selected arms (BASELINE.md
-has the full table):
+Re-measured on the same instance and binary, options-selected arms
+([docs/history/BASELINE.md](../docs/history/BASELINE.md) has the full table):
 
 ### The three regimes
 
@@ -586,7 +598,7 @@ an acceptance gate in ouroboros#86.
 |---|---|---|---|---|---|
 | **A. pre-`clause_locked`** (to 2026-07-29) | 1,974 | 95,516 | 551,098 | — | — |
 | **B. ALL-OLD** (post-`clause_locked`, pre-#84/#85/#86) | 1,850 | 96,733 | 489,112 | 3,798,224 | 13,292,633 |
-| **C. new defaults** (current, EigenMiniSat 6754b29) | **1,681** | **33,873** | **47,961** | not re-measured | **355,962** |
+| **C. new defaults** (until 0.2.0, EigenMiniSat 6754b29) | **1,681** | **33,873** | **47,961** | not re-measured | **355,962** |
 
 Regime C conflicts: 3x3 = 592, 4x4 = 9,986, 4x5 = 12,787, 5x5 = 87,981.
 
@@ -663,8 +675,8 @@ a single-regime ladder could never have done. The negative banks.
 
 ### Scope note added 2026-08-11: this ladder is runtime-bound, not compute-bound
 
-Native MiniSat 2.2.1 on the byte-identical CNFs, on the devbox
-(`benchmarks/dump_tseitin_cnf.eigs` emits them): 4x4 in **0.25 s**, 4x5 in
+Native MiniSat 2.2.1 on the byte-identical CNFs, on the devbox (today
+`benchmarks/dump_cnf.eigs` emits them): 4x4 in **0.25 s**, 4x5 in
 1.66 s, 5x5 in 8.30 s, 5x6 in 31.64 s, 6x6 in **230.61 s**. The entire ladder,
 including rungs this document treats as out of reach, closes in under four
 minutes.
@@ -701,3 +713,80 @@ Against the registered predictions:
 
 Pre-committed follow-up: the 4x9 size-matched control (72 vars at min=4 against 6x6's 72 vars at min=6). It is
 filed as its own pre-registered issue, [#117](https://github.com/InauguralSystems/EigenMiniSat/issues/117).
+
+## Regime D (version 0.2.0)
+
+Version 0.2.0 has a new solver, and **regime D** is what its default options do.
+Measured on 2026-12-23 and 24, on EigenScript v0.49.1. Regimes A, B and C above
+belong to older versions.
+
+One run of each rung, on the formula as the generator prints it:
+
+| case | vars | clauses | resolutions | conflicts | propagations | peak_learnts | max_level | restarts |
+|---|---|---|---|---|---|---|---|---|
+| 3x3 | 18 | 72 | 1,243 | 339 | 1,567 | 330 | 10 | 0 |
+| 4x4 | 32 | 128 | 26,612 | 5,341 | 31,470 | 4,292 | 18 | 0 |
+| 4x5 | 40 | 160 | 47,113 | 7,930 | 54,141 | 4,298 | 21 | 0 |
+| 4x6 | 48 | 192 | 65,169 | 12,564 | 76,534 | 9,019 | 27 | 0 |
+| 4x9 | 72 | 288 | 332,511 | 72,435 | 392,113 | 27,505 | 40 | 141 |
+| 5x5 | 50 | 200 | 348,503 | 62,102 | 406,180 | 25,468 | 26 | 72 |
+| 5x6 | 60 | 240 | 341,489 | 76,039 | 400,062 | 26,702 | 34 | 139 |
+| 6x6 | 72 | 288 | 3,494,934 | 933,442 | 4,225,087 | 93,720 | 41 | 1,505 |
+
+drat-trim verified all eight refutations. The complete output for 3x3 and 4x4 is
+in `tests/fixtures/`, and CI compares it byte for byte. To repeat a rung:
+
+```bash
+eigenscript benchmarks/dump_cnf.eigs tseitin 5 5 1 > torus.cnf
+eigenscript minisat.eigs --proof torus.drat torus.cnf
+drat-trim torus.cnf torus.drat -I
+```
+
+### One run is one draw
+
+A formula with other names for its variables, other signs and another order is
+exactly as hard: every refutation of one is a refutation of the other. But the
+solver then searches differently. These are nine such copies of each rung, and
+three of 6x6; `compare_native.py --copies 9` makes the same ones:
+
+| case | vars | resolutions, least | median | most | conflicts, median | MiniSat 2.2.1, median conflicts |
+|---|---|---|---|---|---|---|
+| 3x3 | 18 | 1,306 | 2,886 | 3,500 | 602 | 744 (1.2x) |
+| 4x4 | 32 | 20,710 | 30,221 | 42,523 | 4,670 | 84,002 (18x) |
+| 4x5 | 40 | 35,485 | 58,909 | 286,723 | 11,603 | 226,577 (20x) |
+| 4x6 | 48 | 45,358 | 102,479 | 151,560 | 19,032 | 655,970 (34x) |
+| 4x9 | 72 | 86,262 | 132,876 | 436,338 | 27,446 | 4,685,482 (171x) |
+| 5x5 | 50 | 255,715 | 351,423 | 1,490,830 | 66,514 | 2,289,181 (34x) |
+| 5x6 | 60 | 177,046 | 785,578 | 2,891,328 | 174,007 | 10,000,740 (57x) |
+| 6x6 | 72 | 3,663,273 | 4,094,761 | 4,609,600 | 952,965 | 52,134,685 (55x) |
+
+The copies of 5x6 differ by a factor of 16. **Every other table in this document
+has one run of each rung**, so any step in them can be off by such a factor, and
+so can a comparison of two regimes. In the first table of this section, for
+example, 5x6 looks easier than 5x5.
+
+The steps between the medians, with the interval that holds 90% of 4,000 bootstrap
+samples of the copies:
+
+| axis | step | +vars | medians | per variable | single runs |
+|---|---|---|---|---|---|
+| expansion (min 3→4) | 3x3→4x4 | +14 | x10.5 | 1.183 (1.149–1.208) | x21.4 |
+| expansion (min 4→5) | 4x4→5x5 | +18 | x11.6 | 1.146 (1.126–1.187) | x13.1 |
+| expansion (min 5→6) | 5x5→6x6 | +22 | x11.7 | 1.118 (1.094–1.134) | x10.0 |
+| flat (min 4) | 4x4→4x5 | +8 | x1.95 | 1.087 (1.011–1.247) | x1.77 |
+| flat (min 4) | 4x4→4x6 | +16 | x3.39 | 1.079 (1.026–1.098) | x2.45 |
+| flat (min 4) | 4x4→4x9 | +40 | x4.40 | 1.038 (1.026–1.056) | x12.5 |
+| flat (min 5) | 5x5→5x6 | +10 | x2.24 | 1.084 (0.946–1.171) | x0.98 |
+
+- **The two axes stay apart.** With 72 variables each, 6x6 takes 31 times the
+  resolutions of 4x9 (interval 18 to 43). And 4x9 takes only 0.38 times those of
+  5x5, although it has 22 variables more.
+- **The expansion steps show no trend**: x10.5, x11.6 and x11.7. The growth that
+  regime B showed and the shrinking that regime C showed came from single runs.
+- One more column at the same minimum (4x4→4x5, 5x5→5x6) changes less than the
+  copies differ, so nine copies do not say how much it costs.
+- Three copies of 6x6 are few, and its interval says less than the others.
+
+[#117](https://github.com/InauguralSystems/EigenMiniSat/issues/117) registered
+predictions about 4x9 for regime C. These numbers come from another solver and do
+not decide them.

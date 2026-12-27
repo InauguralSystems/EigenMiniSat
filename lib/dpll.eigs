@@ -1,0 +1,271 @@
+# ============================================================
+# DPLL baselines
+# ============================================================
+# Three solvers that learn nothing. They share no code with the CDCL core in
+# lib/solver.eigs, which makes them independent oracles for it, and they are
+# the comparison points for `minisat.eigs --bench`. Beyond about 75 variables
+# near the hardest ratio they stop being practical: use the core to solve.
+#
+#   solve_cnf of [nvars, clauses]             scans every clause to propagate
+#   solve_cnf_watched of [nvars, clauses]     two watched literals per clause,
+#                                             rebuilt at every decision
+#   solve_cnf_persistent of [nvars, clauses]  two watched literals per clause,
+#                                             kept across decisions
+#
+# `clauses` are lists of DIMACS literals. Each returns {status, model,
+# decisions, propagations, conflicts}. The model has the core's shape:
+# model[v] is 1 or -1 for v in 1..nvars.
+
+# as many as lib/solver.eigs takes
+_DPLL_MAX_VARS is 4999999
+
+# A literal outside the formula's variables would be read as unassigned, or
+# as another variable's, and give a wrong answer.
+define _dpll_check(nvars, clauses) as:
+    if (type of nvars) != "num":
+        throw of {"kind": "value", "message": f"the variable count must be a number; got {nvars}"}
+    if nvars < 0 or (nvars % 1) != 0:
+        throw of {"kind": "value", "message": f"the variable count must be a whole number; got {nvars}"}
+    if nvars > _DPLL_MAX_VARS:
+        throw of {"kind": "value", "message": f"{nvars} variables; at most {_DPLL_MAX_VARS} are supported"}
+    local index is 0
+    for clause in clauses:
+        for lit in clause:
+            if (type of lit) != "num":
+                throw of {"kind": "value", "message": f"clause {index} has {lit}, which is not a literal"}
+            if lit == 0 or (abs of lit) > nvars or (lit % 1) != 0:
+                throw of {"kind": "value", "message": f"clause {index} has literal {lit}, outside 1..{nvars}"}
+        index += 1
+
+# ---- The search all three share ----
+#
+# Decide the first open variable, true first. After a conflict, take decisions
+# back up to the latest one that has only been true, and make it false.
+# `propagate` assigns what follows and returns 0 at a conflict.
+
+define _dpll_search(nvars, clauses, propagate) as:
+    _dpll_check of [nvars, clauses]
+    local s is {
+        "clauses": clauses,
+        # asg[v] is 1, -1, or 0 for open; the trail has the assigned literals
+        "asg": fill of [nvars + 1, 0],
+        "trail": [],
+        "watches": null,
+        "watch_a": null,
+        "watch_b": null,
+        "queued": 0,
+        "open_clause": 0,
+        "decisions": 0,
+        "propagations": 0,
+        "conflicts": 0
+    }
+    # Trying both values of a variable that is in no clause would double the
+    # work for nothing.
+    local used is s.asg[:]
+    for clause in clauses:
+        for lit in clause:
+            used[abs of lit] is 1
+    local marks is []
+    local status is "RUNNING"
+    loop while status == "RUNNING":
+        if (propagate of s) == 0:
+            status is "UNSAT"
+            loop while status == "UNSAT" and (len of marks) > 0:
+                local mark is marks[-1]
+                local decided is s.trail[mark]
+                for lit in s.trail[mark:]:
+                    s.asg[abs of lit] is 0
+                list_truncate of [s.trail, mark]
+                s.queued is mark
+                if decided > 0:
+                    _dpll_decide of [s, 0 - decided]
+                    status is "RUNNING"
+                else:
+                    list_truncate of [marks, (len of marks) - 1]
+        elif (_dpll_all_satisfied of s) == 1:
+            status is "SAT"
+        else:
+            # variables below the last decision are all assigned
+            local v is 1
+            if (len of marks) > 0:
+                v is abs of s.trail[marks[-1]]
+            loop while s.asg[v] != 0 or used[v] == 0:
+                v += 1
+            append of [marks, len of s.trail]
+            _dpll_decide of [s, v]
+    local model is null
+    if status == "SAT":
+        # every clause is satisfied, so an open variable can take any value
+        model is s.asg[:]
+        local v is 1
+        loop while v <= nvars:
+            if model[v] == 0:
+                model[v] is 1
+            v += 1
+    return {
+        "status": status,
+        "model": model,
+        "decisions": s.decisions,
+        "propagations": s.propagations,
+        "conflicts": s.conflicts
+    }
+
+define _dpll_value(s, lit) as:
+    if lit > 0:
+        return s.asg[lit]
+    return 0 - s.asg[0 - lit]
+
+define _dpll_assign(s, lit) as:
+    if lit > 0:
+        s.asg[lit] is 1
+    else:
+        s.asg[0 - lit] is -1
+    append of [s.trail, lit]
+
+define _dpll_decide(s, lit) as:
+    s.decisions += 1
+    _dpll_assign of [s, lit]
+
+# Starts at the clause that was not satisfied last time; often it still is not.
+define _dpll_all_satisfied(s) as:
+    local count is len of s.clauses
+    local tried is 0
+    loop while tried < count:
+        local held is 0
+        for lit in s.clauses[s.open_clause]:
+            if (_dpll_value of [s, lit]) == 1:
+                held is 1
+                break
+        if held == 0:
+            return 0
+        s.open_clause is (s.open_clause + 1) % count
+        tried += 1
+    return 1
+
+# ---- Scanning ----
+
+define _dpll_scan(s) as:
+    local changed is 1
+    loop while changed == 1:
+        changed is 0
+        for clause in s.clauses:
+            local open_count is 0
+            local open is 0
+            local held is 0
+            for lit in clause:
+                local value is _dpll_value of [s, lit]
+                if value == 1:
+                    held is 1
+                    break
+                if value == 0:
+                    open_count += 1
+                    open is lit
+            if held == 0 and open_count == 0:
+                s.conflicts += 1
+                return 0
+            if held == 0 and open_count == 1:
+                s.propagations += 1
+                _dpll_assign of [s, open]
+                changed is 1
+    return 1
+
+define solve_cnf(nvars, clauses) as:
+    return _dpll_search of [nvars, clauses, _dpll_scan]
+
+# ---- Watched literals ----
+
+# The watch list of a literal is at 2v or 2v+1. watch_a and watch_b hold the
+# positions of each clause's two watched literals.
+define _dpll_index(lit) as:
+    if lit > 0:
+        return 2 * lit
+    return 1 - 2 * lit
+
+define _dpll_imply(s, lit) as:
+    local value is _dpll_value of [s, lit]
+    if value == 0:
+        s.propagations += 1
+        _dpll_assign of [s, lit]
+    elif value == -1:
+        s.conflicts += 1
+        return 0
+    return 1
+
+# Watch the first two literals of every clause, and put the whole trail back
+# in the queue. Returns 0 if a clause of one literal or none is false.
+define _dpll_watch(s) as:
+    s.watches is []
+    for value in s.asg:
+        append of [s.watches, []]
+        append of [s.watches, []]
+    s.watch_a is [0 for clause in s.clauses]
+    s.watch_b is [1 for clause in s.clauses]
+    s.queued is 0
+    local index is 0
+    for clause in s.clauses:
+        if (len of clause) > 1:
+            append of [s.watches[_dpll_index of clause[0]], index]
+            append of [s.watches[_dpll_index of clause[1]], index]
+        elif (len of clause) == 0:
+            s.conflicts += 1
+            return 0
+        elif (_dpll_imply of [s, clause[0]]) == 0:
+            return 0
+        index += 1
+    return 1
+
+# Visit the clauses that watch a literal that has become false: move the watch
+# to a literal that is not false, or else the other watched literal is forced.
+define _dpll_run_queue(s) as:
+    loop while s.queued < (len of s.trail):
+        local false_lit is 0 - s.trail[s.queued]
+        s.queued += 1
+        local list is s.watches[_dpll_index of false_lit]
+        local kept is 0
+        local conflict is 0
+        for index in list:
+            local moved is 0
+            if conflict == 0:
+                local clause is s.clauses[index]
+                local here is s.watch_a[index]
+                local other is s.watch_b[index]
+                if clause[here] != false_lit:
+                    here is s.watch_b[index]
+                    other is s.watch_a[index]
+                if (_dpll_value of [s, clause[other]]) != 1:
+                    local k is 0
+                    for lit in clause:
+                        if k != here and k != other and (_dpll_value of [s, lit]) != -1:
+                            if s.watch_a[index] == here:
+                                s.watch_a[index] is k
+                            else:
+                                s.watch_b[index] is k
+                            append of [s.watches[_dpll_index of lit], index]
+                            moved is 1
+                            break
+                        k += 1
+                    if moved == 0 and (_dpll_imply of [s, clause[other]]) == 0:
+                        conflict is 1
+            if moved == 0:
+                list[kept] is index
+                kept += 1
+        list_truncate of [list, kept]
+        if conflict == 1:
+            return 0
+    return 1
+
+define _dpll_rebuild(s) as:
+    if (_dpll_watch of s) == 0:
+        return 0
+    return _dpll_run_queue of s
+
+define solve_cnf_watched(nvars, clauses) as:
+    return _dpll_search of [nvars, clauses, _dpll_rebuild]
+
+define _dpll_persist(s) as:
+    if s.watches == null:
+        return _dpll_rebuild of s
+    return _dpll_run_queue of s
+
+define solve_cnf_persistent(nvars, clauses) as:
+    return _dpll_search of [nvars, clauses, _dpll_persist]

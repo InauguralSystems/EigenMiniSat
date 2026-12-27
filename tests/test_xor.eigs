@@ -1,0 +1,530 @@
+# Parity constraints (lib/xor.eigs). Fixed cases, then random systems whose
+# every answer is compared with what holds in all assignments.
+# Usage: test_xor.eigs [SEED COUNT]
+
+import harness
+load_file of "../lib/xor.eigs"
+load_file of "../lib/dimacs.eigs"
+load_file of "../lib/solver.eigs"
+load_file of "../lib/families.eigs"
+
+# A XOR is [right-hand side, variables...]. The clauses that spell it, in the
+# plain way:
+define clauses_of(equation) as:
+    return tseitin_parity_clauses of [equation[1:], equation[0]]
+
+# The functions take a buffer with a 0 after each clause, these take lists.
+define cells_of(clauses) as:
+    local cells is []
+    for clause in clauses:
+        for literal in clause:
+            append of [cells, literal]
+        append of [cells, 0]
+    return buf_from_list of cells
+
+define last_variable(clauses) as:
+    return max of (concat of [[0], [abs of literal for literal in (cells_of of clauses)]])
+
+define detect_in(clauses) as:
+    return detect_xors of [last_variable of clauses, cells_of of clauses]
+
+define simplify(clauses) as:
+    local out is gf2_simplify of [last_variable of clauses, cells_of of clauses]
+    out.clauses is clause_lists of out.clauses
+    return out
+
+# ---- Everything that holds in all assignments ----
+
+define holds(equation, bits) as:
+    local ones is 0
+    for v in equation[1:]:
+        ones += (bits >> v) & 1
+    return (ones & 1) == equation[0]
+
+define clause_holds(clause, bits) as:
+    for literal in clause:
+        if ((bits >> (abs of literal)) & 1) == 1:
+            if literal > 0:
+                return true
+        elif literal < 0:
+            return true
+    return false
+
+# The solutions as ints with bit v set when variable v is true.
+define solutions_of(xors, nvars) as:
+    local out is []
+    for i in range of (1 << nvars):
+        local good is true
+        for equation in xors:
+            good is good and (holds of [equation, i << 1])
+        if good:
+            append of [out, i << 1]
+    return out
+
+define false_clauses(clauses, solutions) as:
+    local out is []
+    for clause in clauses:
+        for bits in solutions:
+            if not (clause_holds of [clause, bits]):
+                append of [out, f"{clause} is false in a solution"]
+                break
+    return out
+
+define mistakes_in(xors, nvars) as:
+    local solved is reduce_xors of xors
+    local clauses is clause_lists of solved.clauses
+    local solutions is solutions_of of [xors, nvars]
+    if (len of solutions) == 0:
+        if solved.inconsistent:
+            return []
+        return ["no solution, but reported consistent"]
+    if solved.inconsistent:
+        return [f"{len of solutions} solutions, but reported inconsistent"]
+    local mistakes is []
+
+    # every clause must hold in every solution
+    mistakes is false_clauses of [clauses, solutions]
+    # and together they must say every fixed variable and every equal or
+    # opposite pair among the variables of the XORs: count solutions of the
+    # clauses alone against what the solutions of the XORs allow pairwise
+    local used is {}
+    for equation in xors:
+        for v in equation[1:]:
+            used[f"{v}"] is v
+    local vars is [used[name] for name in keys of used]
+    local satisfying is []
+    for i in range of (1 << nvars):
+        local good is true
+        for clause in clauses:
+            good is good and (clause_holds of [clause, i << 1])
+        if good:
+            append of [satisfying, i << 1]
+    for a in vars:
+        for b in vars:
+            local allowed is {}
+            for bits in solutions:
+                allowed[f"{(bits >> a) & 1}{(bits >> b) & 1}"] is 1
+            local derived is {}
+            for bits in satisfying:
+                derived[f"{(bits >> a) & 1}{(bits >> b) & 1}"] is 1
+            # one or two of the four pairs of values is a unit or a relation
+            if (len of (keys of allowed)) <= 2 and (len of (keys of derived)) != (len of (keys of allowed)):
+                append of [mistakes, f"variables {a} and {b} are related, and the clauses do not say so"]
+    # with one solution per free variable, the count gives the rank
+    local expected is (len of vars) - solved.rank + (nvars - (len of vars))
+    if (len of solutions) != 1 << expected:
+        append of [mistakes, f"rank {solved.rank} with {len of solutions} solutions"]
+    if (len of clauses) != solved.units + 2 * solved.equivalences or (len of clauses) != solved.added:
+        append of [mistakes, "the counts of units and equivalences are off"]
+    return mistakes
+
+# ---- Finding XORs ----
+
+harness.start of "XOR"
+
+define found_in(clauses) as:
+    return (detect_in of clauses).xors
+
+harness.check of ["two clauses make an equality", found_in of ([[-1, 2], [1, -2]]), [[0, 1, 2]]]
+harness.check of ["three variables, odd", found_in of ([[1, 2, 3], [-1, -2, 3], [-1, 2, -3], [1, -2, -3]]), [[1, 1, 2, 3]]]
+# every size: the complete set is found, and none with one clause missing
+for size in range of [1, 9]:
+    for rhs in range of 2:
+        local equation is concat of [[rhs], range of [1, size + 1]]
+        local full is clauses_of of equation
+        local short is [found_in of [full[i] for i in range of (len of full) if i != drop] for drop in range of (len of full)]
+        harness.check of [f"{size} variables, right-hand side {rhs}", found_in of full, [equation]]
+        harness.check of ["and not with a clause missing", [xors for xors in short if (len of xors) > 0], []]
+harness.check of ["nine variables are too many", found_in of (clauses_of of (concat of [[1], range of [1, 10]])), []]
+harness.check of ["a clause of the other parity does not complete it", found_in of ([[1, 2, 3], [-1, -2, 3], [-1, 2, -3], [-1, 2, 3]]), []]
+harness.check of ["a repeated clause does not complete it", found_in of ([[1, 2, 3], [-1, -2, 3], [-1, 2, -3], [3, 2, 1]]), []]
+harness.check of ["repeated variables are left alone", found_in of ([[1, 1], [-1, 1], [2, -2]]), []]
+harness.check of ["unless they contradict each other", (simplify of ([[1, 1], [-1, -1]])).inconsistent, true]
+harness.check of ["a very long clause is left alone", found_in of ([range of [1, 100], [5]]), [[1, 5]]]
+harness.check of ["an empty clause is left alone", found_in of ([[], [5]]), [[1, 5]]]
+harness.check of ["no clauses at all", found_in of ([]), []]
+local mixed is detect_in of [[2, -1], [-2, 1], [-1, 2], [8, 9]]
+harness.check of ["order does not matter, and duplicates are covered", [mixed.xors, mixed.covered], [[[0, 1, 2]], 3]]
+local many is [[1, 2] for i in range of 300]
+append of [many, [-1, -2]]
+harness.check of ["however often a clause is repeated", [found_in of many, (detect_in of many).covered], [[[1, 1, 2]], 301]]
+harness.check of ["both parities of one pair are two XORs", found_in of ([[1, 2], [-1, -2], [1, -2], [-1, 2]]), [[1, 1, 2], [0, 1, 2]]]
+
+# Only clauses that share their key with enough others are looked at closely.
+define left_by_filter(formula, shifts) as:
+    local found is _xor_short_clauses of [formula.nvars, cells_of of formula.clauses, null]
+    for shift in shifts:
+        _xor_filter of [found, shift, null]
+    return found.count
+local scattered is random_3sat_case of [5000, 21000, 1]
+local torus is tseitin_torus_case of [20, 20, 1]
+harness.check_true of ["the first filter leaves few of 21,000 random clauses", (left_by_filter of [scattered, [0]]) < 1000]
+harness.check of ["and the second none", left_by_filter of [scattered, [0, 21]], 0]
+harness.check of ["but all clauses of XORs", left_by_filter of [torus, [0, 21]], len of torus.clauses]
+
+# The table of the largest formula, and one with room for hardly more than the
+# XORs in it.
+harness.check of ["a table for five million clauses", _xor_table_size of 5000000, 8388608]
+local largest is _XOR_MAX_TABLE
+_XOR_MAX_TABLE is 1024
+local crowd is []
+local crowd_xors is []
+for i in range of 1020:
+    append of [crowd_xors, [i & 1, (i >> 1) + 1, (i >> 1) + 1001]]
+    for clause in clauses_of of crowd_xors[i]:
+        append of [crowd, clause]
+harness.check of ["1,020 XORs in a table for 1,024", found_in of crowd, crowd_xors]
+_XOR_MAX_TABLE is largest
+
+# ---- Solving them ----
+
+define check_system(label, nvars, xors, expected) as:
+    local solved is reduce_xors of xors
+    harness.check of [label, [solved.inconsistent, solved.rank, solved.units, solved.equivalences], expected]
+    harness.check of [f"{label}: agrees with all assignments", mistakes_in of [xors, nvars], []]
+
+check_system of ["no XORs", 1, [], [false, 0, 0, 0]]
+check_system of ["two fixed variables", 2, [[0, 1, 2], [1, 2]], [false, 2, 2, 0]]
+check_system of ["one long XOR alone", 4, [[1, 1, 2, 3, 4]], [false, 1, 0, 0]]
+check_system of ["one short XOR alone", 2, [[1, 1, 2]], [false, 1, 0, 1]]
+check_system of ["rank below the count", 3, [[1, 1, 2, 3], [0, 2, 3]], [false, 2, 1, 1]]
+check_system of ["the same XOR twice", 5, [[0, 4, 5], [0, 4, 5]], [false, 1, 0, 1]]
+check_system of ["an equal and an opposite pair", 3, [[0, 1, 2], [1, 2, 3]], [false, 2, 0, 2]]
+check_system of ["pairs equal only through free variables", 6, [[0, 1, 3, 4], [1, 2, 3, 4]], [false, 2, 0, 1]]
+check_system of ["separate groups", 6, [[1, 1, 2], [0, 3, 4], [0, 5]], [false, 3, 1, 2]]
+# Where few XORs are short, the elimination solves those too.
+local separate is [[0, 3 * i + 1, 3 * i + 2, 3 * i + 3] for i in range of 40]
+separate is concat of [separate, [[1, 200, 201], [1, 202]]]
+local apart is reduce_xors of separate
+harness.check of ["a pair and a fixed variable among 40 longer XORs", [apart.rank, apart.units, apart.equivalences], [42, 1, 1]]
+harness.check of ["0 = 1 is found", (reduce_xors of ([[0, 1, 2], [1, 1, 2]])).inconsistent, true]
+harness.check of ["0 = 1 is found around a cycle", (reduce_xors of ([[0, 1, 2], [0, 2, 3], [1, 7, 8], [1, 3, 1]])).inconsistent, true]
+
+# XORs in a cycle: each shares a variable with the next, and all variables
+# that are not shared are different or, with one name for all, one variable.
+# With 200 of them, a row needs more than one word.
+define cycle_of(size, own, rhs) as:
+    local out is []
+    for i in range of size:
+        append of [out, [0, i + 1, (i + 1) % size + 1]]
+        if own != null:
+            append of [out[i], own of i]
+    out[size - 1][0] is rhs
+    return out
+
+for rhs in range of 2:
+    local solved is reduce_xors of (cycle_of of [200, null, rhs])
+    harness.check of [f"200 equalities in a cycle, right-hand side {rhs}", [solved.inconsistent, solved.equivalences], [rhs == 1, 199 * (1 - rhs)]]
+    solved is reduce_xors of (cycle_of of [199, (i) => 1000, rhs])
+    harness.check of [f"199 XORs around one variable, right-hand side {rhs}", [solved.inconsistent, solved.rank, solved.units, solved.equivalences], [false, 199, 1, 198]]
+    solved is reduce_xors of (cycle_of of [200, (i) => 1000, rhs])
+    harness.check of [f"200 XORs around one variable, right-hand side {rhs}", [solved.inconsistent, solved.rank], [rhs == 1, 199]]
+    solved is reduce_xors of (cycle_of of [200, (i) => 1000 + i, rhs])
+    harness.check of [f"and with a variable of its own for each, right-hand side {rhs}", [solved.inconsistent, solved.rank, solved.units, solved.equivalences], [false, 200, 0, 0]]
+
+# Two such cycles that have nothing to do with each other, in turn.
+for rhs in range of 2:
+    local first is cycle_of of [10, (i) => 100, rhs]
+    local second is cycle_of of [10, (i) => 100, 0]
+    local both_cycles is []
+    for i in range of 10:
+        append of [both_cycles, first[i]]
+        append of [both_cycles, concat of [[second[i][0]], [v + 100 for v in second[i][1:]]]]
+    local solved is reduce_xors of both_cycles
+    harness.check of [f"two cycles in turn, right-hand side {rhs}", [solved.inconsistent, solved.equivalences], [rhs == 1, 16 * (1 - rhs)]]
+
+# ---- Many XORs at once ----
+
+# Groups of the same size put together again and again, in the order that makes
+# the links longest. In the solution, the even variables are true.
+define true_in_solution(literal) as:
+    return (literal % 2 == 0) == (literal > 0)
+
+# The XOR in front then follows the eight links from 256 to 1.
+local pairs is [[1, 256, 255, 253, 249]]
+for step in [1, 2, 4, 8, 16, 32, 64, 128]:
+    for v in range of [1, 257, 2 * step]:
+        local rhs is 0
+        if (true_in_solution of v) != (true_in_solution of (v + step)):
+            rhs is 1
+        append of [pairs, [rhs, v, v + step]]
+local linked is reduce_xors of pairs
+harness.check of ["256 variables linked in pairs of groups", [linked.inconsistent, linked.rank, linked.equivalences], [false, 255, 255]]
+harness.check of ["and all on the right side", [c for c in (clause_lists of linked.clauses) if (len of [x for x in c if true_in_solution of x]) == 0], []]
+
+# ---- Time ----
+#
+# Each system below has a structure that a mistake would make quadratic. A limit
+# in seconds alone would fail on a slow machine or under a sanitizer, so a check
+# passes as well when its systems take at most so many times as long as the same
+# systems a tenth of the size. For a cost that grows with the square of the
+# size, the ratio is 100.
+
+# Every variable is equal to four others at random. Elimination fills its rows
+# with these and takes half a minute.
+define equalities(n) as:
+    local equal is []
+    for step in [7, 1000]:
+        for v in range of n:
+            append of [equal, [0, v + 1, (v * step + step) % n + 1]]
+    return equal
+
+# Each of these puts one more variable in front of a chain. If the chain were
+# linked below it, there would be 30,000 links to follow in the end.
+define front(n) as:
+    return [[0, v + 1, v] for v in range of [1, n]]
+
+# Here every round would find one more fixed variable, of 4,000. After the first
+# the elimination takes over.
+define cascade(n) as:
+    local xors is [[0, v, v + 1, v + 2] for v in range of [1, n - 1]]
+    append of [xors, [0, 1]]
+    append of [xors, [1, 2]]
+    return xors
+
+# Three rounds until all are short: 1 is fixed, 2 is opposite to 1, the rest.
+define hidden(n) as:
+    local xors is [[0, 1, 2, v, v + 1] for v in range of [3, n]]
+    append of [xors, [1, 1]]
+    append of [xors, [0, 1, 2, n + 1]]
+    append of [xors, [1, n + 1]]
+    return xors
+
+# The rarest variables start the rows. With the common one first, every row
+# would be added to every other.
+define star(n) as:
+    return [[0, 1, 2 * v, 2 * v + 1] for v in range of [1, n]]
+
+# Each XOR has a variable of its own and two that it shares with its neighbours.
+# Their rows end up alike, and a table that puts them in the same places takes
+# 13 seconds instead of half of one, 290 times as long as a tenth of them. The
+# rows grow with the chain, so even the right table takes up to 40 times as long.
+define chain(n) as:
+    return [[v % 2, 2 * v - 1, 2 * v, 2 * v + 1] for v in range of [1, n + 1]]
+
+# The results for systems of the given sizes times scale, and the milliseconds
+# that reducing them took.
+define reduce_all(systems, scale) as:
+    local results is []
+    local took is 0
+    for system in systems:
+        local xors is system[0] of (floor of (system[1] * scale))
+        local started is monotonic_ns of null
+        append of [results, reduce_xors of xors]
+        took += (monotonic_ns of null) - started
+    return {"results": results, "ms": took / 1000000}
+
+define reduce_quickly(name, systems, budget, ratio) as:
+    local full is reduce_all of [systems, 1]
+    local tenth is reduce_all of [systems, 0.1]
+    local quick is full.ms < budget or full.ms < ratio * tenth.ms + 100
+    if not quick:
+        print of f"  {name}: {floor of full.ms} ms, and {floor of tenth.ms} ms at a tenth of the size"
+    harness.check_true of [name, quick]
+    return full.results
+
+local done is reduce_quickly of ["five systems are solved quickly", [[equalities, 4001], [front, 30000], [cascade, 4000], [hidden, 3000], [star, 3000]], 8000, 60]
+harness.check of ["8,002 equalities", done[0].equivalences, 4000]
+harness.check of ["a chain that grows at the front", done[1].equivalences, 29999]
+harness.check of ["a variable fixed by the two before it", done[2].units, 4000]
+harness.check of ["equalities that others hide", [done[3].rank, done[3].units, done[3].equivalences], [3000, 3, 2997]]
+harness.check of ["one variable in 2,999 XORs", done[4].rank, 2999]
+done is reduce_quickly of ["and a chain of 10,000 XORs", [[chain, 10000]], 4000, 100]
+harness.check of ["whose rank is 10,000", done[0].rank, 10000]
+
+# ---- The whole formula ----
+
+local simple is simplify of [[1, 2], [-1, -2], [2], [3, 4]]
+harness.check of ["what is already there is not added again", [simple.added, simple.clauses[4:]], [1, [[-1]]]]
+harness.check of ["the formula comes first and unchanged", simple.clauses[0:4], [[1, 2], [-1, -2], [2], [3, 4]]]
+harness.check of ["and is all there is when nothing is added", (simplify of [[1, 2], [-3, 4]]).clauses, [[1, 2], [-3, 4]]]
+harness.check of ["variables with the highest numbers", (simplify of [[4999999, -2], [2, -4999999], [-2]]).clauses[3:], [[-4999999]]]
+# 5 = 6 is there, 5 is not 7 only follows from 6 is not 7 and the first
+local pair_known is simplify of [[-5, 6], [6, 7], [5, -6], [-7, -6]]
+harness.check of ["only one of two pairs is new", [pair_known.added, pair_known.equivalences], [2, 2]]
+harness.check of ["and comes with both its clauses", solutions_of of [[[0, 5, 6], [1, 6, 7]], 7], [bits for bits in [i << 1 for i in range of 128] if (len of (false_clauses of [pair_known.clauses, [bits]])) == 0]]
+local shortened is simplify of (concat of [clauses_of of [0, 1, 2, 3], [[-3]]])
+harness.check of ["a pair that a longer XOR leaves is new", shortened.clauses[5:], [[-1, 2], [1, -2]]]
+# 1 = 2 = ... = 9, of which the formula says eight pairs in a chain
+local links is []
+for v in range of [1, 9]:
+    append of [links, [0 - v, v + 1]]
+    append of [links, [v, 0 - v - 1]]
+local with_links is simplify of links
+harness.check of ["pairs that are new in a chain", [with_links.equivalences, with_links.added], [8, 14]]
+# What is added keeps the formula to what cdcl_begin takes.
+local most is _XOR_MAX_CELLS
+_XOR_MAX_CELLS is (len of (cells_of of links)) + _XOR_SPARE_CELLS + 13
+local part is simplify of links
+harness.check of ["and with room for two of them", [part.added, part.complete, part.clauses == with_links.clauses[0:20]], [4, false, true]]
+_XOR_MAX_CELLS is (len of (cells_of of links)) + _XOR_SPARE_CELLS + 11
+part is simplify of links
+harness.check of ["or for one", [part.added, part.complete, part.clauses == with_links.clauses[0:18]], [2, false, true]]
+_XOR_MAX_CELLS is (len of (cells_of of links)) + 5
+harness.check of ["or for none when the formula leaves no room", [(simplify of links).added, (simplify of links).complete], [0, false]]
+_XOR_MAX_CELLS is most
+
+for side in [3, 4, 6]:
+    for charge in range of 2:
+        torus is tseitin_torus_case of [side, side, charge]
+        local solved is simplify of torus.clauses
+        harness.check of [f"{torus.name}: every vertex found, 0 = 1 only if odd", [solved.xors, solved.covered, solved.inconsistent], [side * side, len of torus.clauses, charge == 1]]
+        if charge == 0:
+            local result is solve_cnf_cdcl of [torus.nvars, solved.clauses]
+            harness.check of [f"{torus.name}: solved", [result.status, model_satisfies of [torus.nvars, torus.clauses, result.model]], ["SAT", true]]
+
+# ---- Random systems ----
+
+local seed is 1
+local count is 1500
+local argv is args of null
+if (len of argv) == 2:
+    seed is num of argv[0]
+    count is num of argv[1]
+seed_random of seed
+local wrong is []
+local consistent is 0
+local related is 0
+for round in range of count:
+    local nvars is random_between of [1, 8]
+    local xors is []
+    for i in range of (random_between of [0, nvars + 1]):
+        local vars is []
+        for v in range of [1, nvars + 1]:
+            if (random_between of [0, 2]) == 0:
+                append of [vars, v]
+        if (len of vars) > 0:
+            append of [xors, concat of [[random_between of [0, 1]], vars]]
+    local mistakes is mistakes_in of [xors, nvars]
+    local solved is reduce_xors of xors
+    if not solved.inconsistent:
+        consistent += 1
+    if solved.equivalences > 0 and solved.units > 0:
+        related += 1
+    # the detector must find these XORs again among other clauses, and no more
+    local clauses is [[nvars + 1, nvars + 2]]
+    local wanted is {}
+    for equation in xors:
+        wanted[f"{equation}"] is 1
+        for clause in clauses_of of equation:
+            append of [clauses, clause]
+        append of [clauses, [nvars + (len of clauses), 0 - nvars - (len of clauses) - 1]]
+    for equation in found_in of clauses:
+        if not (has_key of [wanted, f"{equation}"]):
+            append of [mistakes, f"{equation} was found but is not there"]
+        dict_remove of [wanted, f"{equation}"]
+    for name in keys of wanted:
+        append of [mistakes, f"{name} was not found"]
+    if (len of mistakes) > 0:
+        append of [wrong, f"seed {seed} round {round}: {xors}: {mistakes[0]}"]
+for i in range of (min of [5, len of wrong]):
+    print of wrong[i]
+harness.check of [f"{count} random systems agree with all assignments", len of wrong, 0]
+harness.check_true of [f"enough of them say something: {consistent} consistent, {related} with units and pairs", consistent * 4 > count and related * 20 > count]
+
+# With 150 variables a row takes four words, and there are too many assignments
+# to try. But every clause must hold in the solution the XORs are made for.
+wrong is []
+related is 0
+for round in range of 30:
+    local truth is [random_between of [0, 1] for v in range of 151]
+    local xors is []
+    for i in range of (random_between of [50, 130]):
+        local vars is [random_between of [1, 50], random_between of [51, 100], random_between of [101, 150]]
+        append of [xors, concat of [[truth[vars[0]] ^ truth[vars[1]] ^ truth[vars[2]]], vars]]
+    local solved is reduce_xors of xors
+    related += solved.equivalences
+    if solved.inconsistent:
+        append of [wrong, f"round {round}: a solution, but reported inconsistent"]
+    for clause in clause_lists of solved.clauses:
+        if (len of [x for x in clause if (truth[abs of x] == 1) == (x > 0)]) == 0:
+            append of [wrong, f"round {round}: {clause} is false in a solution"]
+harness.check of ["30 systems with 150 variables", wrong, []]
+harness.check_true of [f"and {related} pairs in them", related > 300]
+
+# ---- XORs that need too much memory ----
+
+local odd_ring is cycle_of of [10, (i) => 11, 1]
+local ring is reduce_xors of odd_ring
+harness.check of ["ten XORs around one variable, one of them reversed", [ring.inconsistent, ring.complete], [true, true]]
+local enough is _XOR_MAX_WORDS
+_XOR_MAX_WORDS is 10
+ring is reduce_xors of odd_ring
+harness.check of ["with room for five", [ring.inconsistent, ring.rank, ring.equivalences, ring.complete], [false, 5, 4, false]]
+harness.check of ["what they say is true", false_clauses of [clause_lists of ring.clauses, solutions_of of [odd_ring[0:5], 11]], []]
+_XOR_MAX_WORDS is 18
+ring is reduce_xors of odd_ring[0:9]
+harness.check of ["with room for just as many as there are", [ring.rank, ring.complete], [9, true]]
+_XOR_MAX_WORDS is enough
+
+# ---- Deadlines ----
+
+torus is tseitin_torus_case of [3, 3, 1]
+local odd is cells_of of torus.clauses
+local late is gf2_simplify_until of [torus.nvars, odd, 0]
+harness.check of ["after the deadline nothing is found", [late.xors, late.rank, late.inconsistent, late.added], [0, 0, false, 0]]
+harness.check of ["and the result says that it is not complete", late.complete, false]
+harness.check_true of ["a deadline far away changes nothing", (gf2_simplify_until of [torus.nvars, odd, 1e18]) == (gf2_simplify of [torus.nvars, odd])]
+
+# Stop after every possible number of looks at the clock: what is found until
+# then must be true, and with enough of them everything is found.
+local looks is 0
+define _xor_late(deadline) as:
+    looks += 1
+    return looks > deadline
+wrong is []
+local partial is 0
+for round in range of 60:
+    local xors is [concat of [[random_between of [0, 1]], [v for v in range of [1, 8] if (random_between of [0, 1]) == 0]] for i in range of 6]
+    local solutions is solutions_of of [xors, 7]
+    local whole is reduce_xors_until of [xors, 1000]
+    for limit in range of 16:
+        looks is 0
+        local some is reduce_xors_until of [xors, limit]
+        for mistake in false_clauses of [clause_lists of some.clauses, solutions]:
+            append of [wrong, mistake]
+        if some.inconsistent and not whole.inconsistent:
+            append of [wrong, "0 = 1 was found, but there is a solution"]
+        if some.complete != (some == whole):
+            append of [wrong, f"complete={some.complete} is not true"]
+        if some.added > 0 and some.added < whole.added:
+            partial += 1
+    looks is 0
+    if (reduce_xors_until of [xors, 1000]) != whole:
+        append of [wrong, "another run gives another result"]
+harness.check of ["what is found before a deadline is true", wrong, []]
+looks is 0
+reduce_xors_until of [star of 101, 1000]
+harness.check of ["it looks at the clock for each round, for the groups, for each group, and twice for each XOR", looks, 1 + 1 + 1 + 100 + 100]
+harness.check_true of [f"and {partial} times it was a part of everything", partial > 100]
+
+# Everything that goes through all clauses or XORs looks at the clock once for
+# every piece. An equality has two clauses, so there are five in a piece of ten.
+local piece is _XOR_PIECE
+_XOR_PIECE is 10
+define equalities_within(count, limit) as:
+    local clauses is []
+    for i in range of count:
+        append of [clauses, [2 * i + 1, 0 - 2 * i - 2]]
+        append of [clauses, [2 * i + 2, 0 - 2 * i - 1]]
+    looks is 0
+    return len of (_xor_detect of [2 * count, cells_of of clauses, limit]).xors
+# 72 cells take 8 looks, and 24 clauses 3 for each of the four steps of the
+# filters and 3 more for the groups
+harness.check of ["XORs found within so many looks", [equalities_within of [12, limit] for limit in [0, 8, 14, 19, 20, 21, 22, 23]], [0, 0, 0, 0, 0, 5, 10, 12]]
+harness.check of ["and no more looks than that", [equalities_within of [12, 100], looks], [12, 23]]
+looks is 0
+reduce_xors_until of [[[0, i, i + 100] for i in range of [1, 26]], 100]
+harness.check of ["25 equalities take three looks, and to find nothing left one more", looks, 4]
+looks is 0
+reduce_xors_until of [[[0, i, i + 100, i + 200] for i in range of [1, 26]], 100]
+harness.check of ["25 separate XORs take three to read and three to group", looks, 6]
+looks is 0
+local contradiction is reduce_xors_until of [[[0, 1, 2, 3], [1, 1, 2, 3], [0, 4, 5, 6], [0, 4, 5, 7]], 100]
+harness.check of ["a contradiction in the first group ends it", [contradiction.inconsistent, looks], [true, 1 + 1 + 1 + 2]]
+looks is 0
+contradiction is reduce_xors_until of [[[0, 1], [1, 1], [0, 4, 5, 6], [0, 4, 5, 7]], 100]
+harness.check of ["and one among short XORs needs no groups", [contradiction.inconsistent, looks], [true, 1 + 1]]
+_XOR_PIECE is piece
+
+harness.finish of null

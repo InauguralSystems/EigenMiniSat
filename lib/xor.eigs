@@ -1,282 +1,561 @@
-# ============================================================
-# Complete CNF XOR recognition (CMS09)
-# ============================================================
+# Parity constraints: what --gf2 does before the search.
+#
+# CNF spells a XOR of k variables with 2^(k-1) clauses, one against each
+# assignment of the wrong parity. Resolution, and so every CDCL solver, can
+# need exponentially many steps for a set of XORs that linear algebra over
+# GF(2) settles at once; Tseitin formulas are the standard example. These
+# functions find the XORs in a formula, solve them, and add what clauses can
+# say cheaply about the solution: fixed variables and equal or opposite pairs.
+#
+#   detect_xors of [nvars, clauses]   -> {xors, covered}, where `covered` counts
+#                                        the clauses that the XORs came from
+#   reduce_xors of xors               -> {rank, units, equivalences,
+#                                        inconsistent, complete, added, clauses}
+#   gf2_simplify of [nvars, clauses]  -> both for a formula, with the number of
+#                                        its XORs, and in `clauses` the formula
+#                                        with what was added at the end
+#
+# `clauses` is a buffer of DIMACS literals with a 0 after each clause, as
+# lib/dimacs.eigs reads them. A XOR is a list [rhs, v, ...]: of its variables,
+# an odd number is true if rhs is 1, and an even number if it is 0. A clause
+# that repeats a literal is not recognised as part of a XOR. The clauses that
+# are added follow from the formula, but not by any step a DRAT checker accepts,
+# so a refutation that starts from them is not a DRAT proof.
+#
+# Millions of clauses take long to look through, and many XORs that hang
+# together take long to solve, and much memory. With a deadline, a time of
+# monotonic_ms, reduce_xors_until and gf2_simplify_until return what they know
+# by then. `complete` is false after that, and when a group of XORs was too
+# large to solve all of it: then there may be more to find, a contradiction for
+# instance. It is false as well when not all clauses for what was found fit
+# beside the formula, as cdcl_begin takes it; gf2_simplify_until adds those
+# that do.
 
-# Keep recognition deliberately bounded: a k-variable XOR has 2^(k-1)
-# clauses, so work and input size are exponential even though grouping is not.
-# Eight covers the degree-4 Tseitin corpus with ample room for wider fixtures.
-define xor_detection_cap() as:
-    return 8
+# A XOR of more variables would take more than 128 clauses.
+_XOR_MAX_VARS is 8
 
-define _xor_pow2(n) as:
-    local out is 1
-    for unused in range of n:
-        out is out * 2
-    return out
+# Things to do between two looks at the clock, less than a second's work.
+_XOR_PIECE is 50000
 
-# No general numeric-list ordering helper exists in the repository.  Clauses
-# admitted here have at most xor_detection_cap() entries, so the small local
-# insertion sort avoids mutating the caller's clause.
-define _xor_sorted_clause(clause) as:
-    local out is []
-    for lit in clause:
-        append of [out, lit]
-        local pos is (len of out) - 1
-        local v is lit
-        if v < 0:
-            v is 0 - v
-        loop while pos > 0:
-            local prev is out[pos - 1]
-            local prev_v is prev
-            if prev_v < 0:
-                prev_v is 0 - prev_v
-            if prev_v <= v:
-                break
-            out[pos] is out[pos - 1]
-            pos -= 1
-        out[pos] is lit
-    return out
+# A buffer cannot have more cells than this, nor a hash table more than the
+# power of two below it.
+_XOR_MAX_CELLS is 10000000
+_XOR_MAX_TABLE is 8388608
+# cdcl_begin takes a formula of this many cells fewer than a buffer can have:
+# of its clause storage, 7 cells come first and 4 stay free (lib/solver.eigs).
+# The clauses that are added take no more than solver nodes, two for each
+# literal pair, so the search always keeps room to learn.
+_XOR_SPARE_CELLS is 11
 
-define _xor_clause_shape(clause, cap) as:
-    local k is len of clause
-    if k < 1 or k > cap:
-        return {"ok": 0}
-    local ordered is _xor_sorted_clause of clause
-    local vars is []
-    local pattern is 0
-    local negatives is 0
-    local bit is 1
-    local previous is -1
-    for lit in ordered:
-        local v is lit
-        if v < 0:
-            v is 0 - v
-            pattern += bit
-            negatives += 1
-        if v == 0 or v == previous:
-            # Repeated variables (including tautologies) cannot be members of
-            # the canonical 2^(k-1)-clause encoding.
-            return {"ok": 0}
-        append of [vars, v]
-        previous is v
-        bit is bit * 2
-    return {"ok": 1, "vars": vars, "pattern": pattern, "parity": negatives % 2}
+# Columns in one matrix word. The runtime keeps an int of 47 bits in the 8 bytes
+# of its list cell. A larger one takes a hundred.
+_XOR_BITS is 47
 
-define _xor_same_vars(a, b) as:
-    if (len of a) != (len of b):
-        return 0
-    local i is 0
-    loop while i < (len of a):
-        if a[i] != b[i]:
-            return 0
-        i += 1
-    return 1
+# Matrix words for one connected group of XORs, 128 MB. XORs that do not fit
+# are left out, which is sound: the search still has their clauses.
+_XOR_MAX_WORDS is 16000000
 
-define _xor_find_group(groups, vars) as:
-    local i is 0
-    loop while i < (len of groups):
-        if (_xor_same_vars of [groups[i].vars, vars]) != 0:
-            return i
-        i += 1
-    return -1
+define _xor_late(deadline) as:
+    return deadline != null and (monotonic_ms of null) >= deadline
 
-define _xor_pattern_seen(patterns, pattern) as:
-    for seen in patterns:
-        if seen == pattern:
-            return 1
-    return 0
+# The size of a hash table for this many keys, a power of two.
+define _xor_table_size(count) as:
+    local size is 16
+    loop while size < 8 * count and size < _XOR_MAX_TABLE:
+        size is size * 2
+    return size
 
-# CMS09 recognition criterion: group clauses by identical variable set, then
-# accept a parity only when every one of its 2^(k-1) falsifying assignments is
-# present.  Duplicate clauses are retained in coverage but do not fill a
-# missing assignment. Literal order is erased by _xor_clause_shape.
-define detect_xors(clauses) as:
-    local cap is xor_detection_cap of null
-    local groups is []
-    local clause_index is 0
-    for clause in clauses:
-        local info is _xor_clause_shape of [clause, cap]
-        if info.ok != 0:
-            local gi is _xor_find_group of [groups, info.vars]
-            if gi < 0:
-                append of [groups, {"vars": info.vars, "even": [], "odd": [], "even_clauses": [], "odd_clauses": []}]
-                gi is (len of groups) - 1
-            if info.parity == 0:
-                if (_xor_pattern_seen of [groups[gi].even, info.pattern]) == 0:
-                    append of [groups[gi].even, info.pattern]
-                append of [groups[gi].even_clauses, clause_index]
+# ---- Finding XORs ----
+
+# The clauses that are short enough for a XOR: where each begins and how long it
+# is, as 16 * start + length, and its hash. Two clauses have the same hash when
+# they are about the same variables, in any order, and both negate an odd or both
+# an even number of them. Others have it by chance alone, whatever pattern the
+# variables follow.
+define _xor_short_clauses(nvars, cells, deadline) as:
+    local code is buffer of (nvars + 1)
+    local x is 0
+    local v is 1
+    loop while v <= nvars:
+        x is (v * 618033989) & 536870911
+        code[v] is ((x * x) >> 16) * 2
+        v += 1
+
+    local size is (len of cells) + 0.0
+    local places is buffer of ((size >> 1) + 1)
+    local hashes is buffer of ((size >> 1) + 1)
+    local count is 0.0
+    local limit is _XOR_MAX_VARS + 1.0
+    local from is 0.0
+    local width is 0.0
+    local hash is 0.0
+    local negated is 0.0
+    local i is 0.0
+    local stop is 0.0
+    loop while i < size and not (_xor_late of deadline):
+        stop is min of [i + _XOR_PIECE, size]
+        loop while i < stop:
+            x is cells[i]
+            i is i + 1.0
+            if x > 0.0:
+                hash is hash + code[x]
+            elif x < 0.0:
+                hash is hash + code[0.0 - x]
+                negated is 1.0 - negated
             else:
-                if (_xor_pattern_seen of [groups[gi].odd, info.pattern]) == 0:
-                    append of [groups[gi].odd, info.pattern]
-                append of [groups[gi].odd_clauses, clause_index]
-        clause_index += 1
+                width is i - from - 1.0
+                if width > 0.0 and width < limit:
+                    places[count] is 16.0 * from + width
+                    hashes[count] is hash + negated
+                    count is count + 1.0
+                from is i
+                hash is 0.0
+                negated is 0.0
+    return {"places": places, "hashes": hashes, "count": count | 0}
 
+# Keep the clauses that share the bits of their hash from `shift` on with enough
+# others for a XOR. For most sets of variables there are too few.
+define _xor_filter(found, shift, deadline) as:
+    local places is found.places
+    local hashes is found.hashes
+    local count is found.count
+    local shared is buffer of (_xor_table_size of count)
+    local mask is (len of shared) - 1
+    local kept is 0
+    for pass in range of 2:
+        for from in range of [0, count, _XOR_PIECE]:
+            if _xor_late of deadline:
+                break
+            local stop is min of [from + _XOR_PIECE, count]
+            local i is from
+            loop while i < stop:
+                local at is (hashes[i] >> shift) & mask
+                if pass == 0:
+                    shared[at] is shared[at] + 1
+                elif shared[at] >= 1 << ((places[i] & 15) - 1):
+                    places[kept] is places[i]
+                    hashes[kept] is hashes[i]
+                    kept += 1
+                i += 1
+    found.count is kept
+
+define detect_xors(nvars, clauses) as:
+    return _xor_detect of [nvars, clauses, null]
+
+# After the deadline this returns the XORs it has found by then.
+define _xor_detect(nvars, cells, deadline) as:
+    local found is _xor_short_clauses of [nvars, cells, deadline]
+    # In a large formula, one clause in ten passes by chance the first time.
+    _xor_filter of [found, 0, deadline]
+    _xor_filter of [found, 21, deadline]
+
+    # One group for the clauses with the same variables and the same parity. Its
+    # clauses are a chain: last[g] is the one found last, and before[c] the one
+    # before clause c, both counted from 1. table[] finds the group for a hash.
+    local places is found.places
+    local hashes is found.hashes
+    local count is found.count
+    local groups is []
+    local table is buffer of (_xor_table_size of count)
+    local mask is (len of table) - 1
+    local signs is buffer of (count + 1)
+    local before is buffer of (count + 1)
+    local last is buffer of (count + 1)
+    for from in range of [0, count, _XOR_PIECE]:
+        if _xor_late of deadline:
+            break
+        for c in range of [from + 1, (min of [from + _XOR_PIECE, count]) + 1]:
+            local start is places[c - 1] >> 4
+            # v becomes 2v and -v becomes 2v+1, which sorts by variable
+            local codes is []
+            for x in cells[start:start + (places[c - 1] & 15)]:
+                if x > 0:
+                    append of [codes, 2 * x]
+                else:
+                    append of [codes, 1 - 2 * x]
+            local group is [0]
+            local bits is 0
+            for x in (sort of codes):
+                append of [group, x >> 1]
+                bits is 2 * bits + (x & 1)
+            # A clause is false when exactly its negated variables are true. So
+            # those with an even number of negations forbid even assignments.
+            group[0] is 1 - ((popcount of bits) & 1)
+            local at is hashes[c - 1] & mask
+            loop while table[at] != 0 and groups[table[at] - 1] != group:
+                at is (at + 1) & mask
+            if table[at] == 0:
+                append of [groups, group]
+                table[at] is len of groups
+            signs[c] is bits
+            before[c] is last[table[at]]
+            last[table[at]] is c
+
+    # A XOR has its clauses together when each negates other variables. One that
+    # repeats a variable never has, except [v, v] with [-v, -v]: a contradiction.
     local xors is []
-    local covered_flags is []
-    for unused in clauses:
-        append of [covered_flags, 0]
-    for group in groups:
-        local need is _xor_pow2 of ((len of group.vars) - 1)
-        # Clauses falsifying even assignments encode XOR=1; clauses falsifying
-        # odd assignments encode XOR=0.
-        if (len of group.even) == need:
-            append of [xors, {"vars": group.vars, "rhs": 1, "clause_count": len of group.even_clauses}]
-            for ci in group.even_clauses:
-                covered_flags[ci] is 1
-        if (len of group.odd) == need:
-            append of [xors, {"vars": group.vars, "rhs": 0, "clause_count": len of group.odd_clauses}]
-            for ci in group.odd_clauses:
-                covered_flags[ci] is 1
-
     local covered is 0
-    for flag in covered_flags:
-        covered += flag
-    local fraction is 0
-    if (len of clauses) > 0:
-        fraction is covered / (len of clauses)
-    return {"xors": xors, "xor_count": len of xors, "covered_clauses": covered, "total_clauses": len of clauses, "coverage": fraction, "cap": cap}
+    local seen is buffer of (1 << _XOR_MAX_VARS)
+    local g is 0
+    for group in groups:
+        g += 1
+        local missing is 1 << ((len of group) - 2)
+        local clauses is 0
+        local c is last[g]
+        loop while c != 0:
+            if seen[signs[c]] != g:
+                seen[signs[c]] is g
+                missing -= 1
+            clauses += 1
+            c is before[c]
+        if missing == 0:
+            append of [xors, group]
+            covered += clauses
+    return {"xors": xors, "covered": covered}
 
-# Derived clauses the CNF does not already contain, up to literal order. A
-# refutation that uses one of these is not a DRAT proof of the CNF: nothing in
-# the proof introduces it. Only units and binaries are ever derived.
-define _gf2_clause_key(clause) as:
-    if (len of clause) == 1:
-        return f"{clause[0]}"
-    if clause[0] < clause[1]:
-        return f"{clause[0]} {clause[1]}"
-    return f"{clause[1]} {clause[0]}"
+# ---- Fixed, equal and opposite variables ----
 
-define gf2_new_clauses(clauses, derived) as:
-    local present is {}
-    for clause in clauses:
-        if (len of clause) == 1 or (len of clause) == 2:
-            present[_gf2_clause_key of clause] is 1
-    local out is []
-    for clause in derived:
-        if not (has_key of [present, _gf2_clause_key of clause]):
-            append of [out, clause]
-    return out
+# Variables known to be equal or opposite form a class. It is a tree of links
+# to one root: s.up[v] is the parent of v, or at the root minus the number of
+# variables, and s.flip[v] is 1 when v is the opposite of its parent. Variable
+# 0 is always false and stays a root, so its class holds the fixed variables.
 
-# Reduce recognized parity equations over GF(2), then expose only consequences
-# that CNF can express cheaply: units and binary equivalences.  Columns are
-# limited to variables actually present in an XOR, rather than nvars, so a
-# sparse high-numbered DIMACS variable cannot allocate a huge matrix.
-define _gf2_find_var(vars, wanted) as:
-    local i is 0
-    loop while i < (len of vars):
-        if vars[i] == wanted:
-            return i
-        i += 1
-    return -1
+# 2 * root for a variable equal to the root of its class, 2 * root + 1 for one
+# opposite to it.
+define _xor_root(s, v) as:
+    local up is s.up
+    local flip is s.flip
+    local opposite is 0
+    loop while up[v] >= 0:
+        opposite is opposite ^ flip[v]
+        v is up[v]
+    return 2 * v + opposite
 
-define _gf2_xor_row(target, source) as:
-    local i is 0
-    loop while i < (len of target):
-        target[i] is (target[i] + source[i]) % 2
-        i += 1
-    return null
+# Take in that a XOR b is rhs. Returns whether that was new.
+define _xor_join(s, rhs, a, b) as:
+    a is _xor_root of [s, a]
+    b is _xor_root of [s, b]
+    rhs is rhs ^ ((a ^ b) & 1)
+    a is a >> 1
+    b is b >> 1
+    if a == b:
+        if rhs == 1:
+            s.inconsistent is true
+        return false
+    # The smaller class goes below the other root. So no variable has more links
+    # to follow than the size of its class has doubled, and one for variable 0.
+    if b == 0 or (a != 0 and s.up[a] > s.up[b]):
+        local other is a
+        a is b
+        b is other
+    s.up[a] is s.up[a] + s.up[b]
+    s.up[b] is a
+    s.flip[b] is rhs
+    return true
 
-define gf2_reduce_xors(xors) as:
+# The same XOR about the roots of its variables. Fixed variables vanish, and so
+# does a root that occurs twice.
+define _xor_of_roots(s, equation) as:
+    local up is s.up
+    local out is [equation[0]]
+    local roots is []
+    for v in equation[1:]:
+        local root is v
+        if up[v] >= 0:
+            root is _xor_root of [s, v]
+            out[0] is out[0] ^ (root & 1)
+            root is root >> 1
+        if list_contains of [roots, root]:
+            roots is [other for other in roots if other != root]
+        elif root != 0:
+            append of [roots, root]
+    return concat of [out, roots]
+
+# ---- Elimination ----
+
+define _xor_add(row, other, first) as:
+    local w is first
+    local count is (len of row) + 0
+    loop while w < count:
+        row[w] is row[w] ^ other[w]
+        w += 1
+
+# Solve XORs that hang together and join what turns out to be equal or opposite,
+# unless the deadline comes first.
+define _xor_solve(xors, s, deadline) as:
+    # The variable that starts a row is cancelled in all others, so the rarest
+    # variables get the first columns: most of them occur in no other row.
+    local uses is s.uses
     local vars is []
     for equation in xors:
-        for v in equation.vars:
-            if (_gf2_find_var of [vars, v]) < 0:
+        for v in equation[1:]:
+            if uses[v] == 0:
                 append of [vars, v]
+            uses[v] is uses[v] + 1
+    local columns is len of vars
+    local order is []
+    for v in vars:
+        append of [order, uses[v] * columns + (len of order)]
+    vars is [vars[place % columns] for place in (sort of order)]
+    local column is s.column
+    local next is 0
+    for v in vars:
+        column[v] is next
+        next += 1
+    local words is floor of ((columns + _XOR_BITS - 1) / _XOR_BITS)
 
-    local rows is []
+    # A row is its columns in `words` ints, then the right-hand side.
+    # rows[c] is the row whose first column is c.
+    local rows is fill of [columns, null]
+    local starts is fill of [words, 0]
+    local room is floor of (_XOR_MAX_WORDS / (words + 1))
     for equation in xors:
-        local row is []
-        for unused in range of ((len of vars) + 1):
-            append of [row, 0]
-        for v in equation.vars:
-            local col is _gf2_find_var of [vars, v]
-            row[col] is (row[col] + 1) % 2
-        row[len of vars] is equation.rhs % 2
-        append of [rows, row]
-
-    local pivot_cols is []
-    local pivot_row is 0
-    local col is 0
-    loop while col < (len of vars) and pivot_row < (len of rows):
-        local found is -1
-        local scan is pivot_row
-        loop while scan < (len of rows):
-            if rows[scan][col] != 0:
-                found is scan
+        if room == 0 or (_xor_late of deadline):
+            s.complete is false
+            break
+        local row is fill of [words + 1, 0]
+        for v in equation[1:]:
+            local w is floor of (column[v] / _XOR_BITS)
+            row[w] is row[w] ^ (1 << (column[v] % _XOR_BITS))
+        row[words] is equation[0]
+        # cancel the first column until the row is empty or starts a new one
+        local w is 0
+        loop while w < words:
+            if row[w] == 0:
+                w += 1
+                continue
+            local bit is ctz of row[w]
+            local c is w * _XOR_BITS + bit
+            if rows[c] == null:
+                rows[c] is row
+                starts[w] is starts[w] | (1 << bit)
+                s.rank += 1
+                room -= 1
                 break
-            scan += 1
-        if found >= 0:
-            if found != pivot_row:
-                local tmp is rows[pivot_row]
-                rows[pivot_row] is rows[found]
-                rows[found] is tmp
-            local r is 0
-            loop while r < (len of rows):
-                if r != pivot_row and rows[r][col] != 0:
-                    _gf2_xor_row of [rows[r], rows[pivot_row]]
-                r += 1
-            append of [pivot_cols, col]
-            pivot_row += 1
-        col += 1
+            _xor_add of [row, rows[c], w]
+        if w == words and row[words] == 1:
+            s.inconsistent is true
+            return null
 
-    local inconsistent is 0
-    for row in rows:
-        local nonzero is 0
-        for c in range of (len of vars):
-            nonzero += row[c]
-        if nonzero == 0 and row[len of vars] != 0:
-            inconsistent is 1
-
-    # Each variable is represented as rhs XOR a bit-vector over free columns.
-    # Equal bit-vectors imply a unit (empty vector) or an equivalence.
-    local signatures is []
-    local constants is []
-    for c in range of (len of vars):
-        local sig is []
-        for unused in range of (len of vars):
-            append of [sig, 0]
-        append of [signatures, sig]
-        append of [constants, 0]
-    for c in range of (len of vars):
-        local pr is _gf2_find_var of [pivot_cols, c]
-        if pr >= 0:
-            constants[c] is rows[pr][len of vars]
-            for free_col in range of (len of vars):
-                if (_gf2_find_var of [pivot_cols, free_col]) < 0:
-                    signatures[c][free_col] is rows[pr][free_col]
+    # From the last row up, clear every column that starts a row. Then a row
+    # says: the variable it started with is the XOR of those left in it, which
+    # start no row. With none left it is fixed. With one, the two are equal or
+    # opposite, and so are the variables of two rows that have the same ones
+    # left. table[] finds an earlier row like that.
+    local odd is fill of [columns, 0]
+    local table is buffer of (_xor_table_size of columns)
+    local mask is (len of table) - 1
+    local c is columns
+    loop while c > 0:
+        c -= 1
+        if rows[c] == null:
+            continue
+        if _xor_late of deadline:
+            s.complete is false
+            return null
+        local row is rows[c]
+        local rhs is row[words]
+        row[words] is 0
+        local w is floor of (c / _XOR_BITS)
+        row[w] is row[w] ^ (1 << (c % _XOR_BITS))
+        local left is 0
+        local free is 0
+        local hash is 0
+        loop while w < words:
+            if row[w] == 0:
+                w += 1
+                continue
+            local rest is row[w] & starts[w]
+            loop while rest != 0:
+                local other is w * _XOR_BITS + (ctz of rest)
+                _xor_add of [row, rows[other], w]
+                rhs is rhs ^ odd[other]
+                rest is rest & (rest - 1)
+            rest is row[w] & (~starts[w])
+            row[w] is rest
+            if rest != 0:
+                left += popcount of rest
+                free is vars[w * _XOR_BITS + (ctz of rest)]
+                # below 2^31, for any bits; the products stay below 2^63
+                hash is (48271 * hash + 69069 * (rest % 2147483647) + 16807 * w + 1) % 2147483647
+            w += 1
+        odd[c] is rhs
+        if left <= 1:
+            # `free` is still 0, the false variable, when there is none
+            _xor_join of [s, rhs, vars[c], free]
+            continue
+        # Rows of a chain differ in a few high bits. The multiplication spreads
+        # them over the table, which has at most 2^23 places.
+        local at is (((hash * 2654435761) & 4294967295) >> 9) & mask
+        loop while table[at] != 0 and rows[table[at] - 1] != row:
+            at is (at + 1) & mask
+        if table[at] == 0:
+            table[at] is c + 1
         else:
-            signatures[c][c] is 1
+            local other is table[at] - 1
+            _xor_join of [s, rhs ^ odd[other], vars[c], vars[other]]
 
-    local derived is []
-    local units is 0
-    local equivalences is 0
-    for c in range of (len of vars):
-        local weight is 0
-        for bit in signatures[c]:
-            weight += bit
-        if weight == 0:
-            local lit is vars[c]
-            if constants[c] == 0:
-                lit is 0 - lit
-            append of [derived, [lit]]
-            units += 1
-        local other is c + 1
-        loop while weight > 0 and other < (len of vars):
-            local same is 1
-            local bit is 0
-            loop while bit < (len of vars):
-                if signatures[c][bit] != signatures[other][bit]:
-                    same is 0
-                bit += 1
-            if same != 0:
-                local parity is (constants[c] + constants[other]) % 2
-                if parity == 0:
-                    append of [derived, [0 - vars[c], vars[other]]]
-                    append of [derived, [vars[c], 0 - vars[other]]]
-                else:
-                    append of [derived, [vars[c], vars[other]]]
-                    append of [derived, [0 - vars[c], 0 - vars[other]]]
-                equivalences += 1
-            other += 1
+# XORs that share no variable say nothing about each other, and a matrix grows
+# with the square of its size. So solve what hangs together apart from the rest.
+define _xor_solve_groups(xors, s, deadline) as:
+    local size is len of s.up
+    # here a class holds the variables of XORs that hang together
+    local linked is {"up": buffer of size, "flip": buffer of size}
+    buf_fill of [linked.up, 0, size, -1]
+    for from in range of [0, len of xors, _XOR_PIECE]:
+        if _xor_late of deadline:
+            s.complete is false
+            return null
+        for equation in xors[from:min of [from + _XOR_PIECE, len of xors]]:
+            for v in equation[2:]:
+                _xor_join of [linked, 0, equation[1], v]
+    local groups is []
+    local place is buffer of size
+    for equation in xors:
+        local root is (_xor_root of [linked, equation[1]]) >> 1
+        if place[root] == 0:
+            append of [groups, []]
+            place[root] is len of groups
+        append of [groups[place[root] - 1], equation]
+    for group in groups:
+        if (len of group) == 1 and (len of group[0]) > 3:
+            # three variables or more, and no other XOR about them
+            s.rank += 1
+            continue
+        if _xor_late of deadline:
+            s.complete is false
+            return null
+        _xor_solve of [group, s, deadline]
+        if s.inconsistent:
+            return null
 
-    return {"inconsistent": inconsistent, "rank": len of pivot_cols, "variables": len of vars, "rows": rows, "derived_clauses": derived, "units": units, "equivalences": equivalences}
+# ---- All XORs of a formula ----
+
+define reduce_xors(xors) as:
+    return reduce_xors_until of [xors, null]
+
+define reduce_xors_until(xors, deadline) as:
+    return _xor_result of [_xor_classes of [xors, deadline], [], _XOR_MAX_CELLS]
+
+# Everything that these XORs say about single variables and pairs.
+define _xor_classes(xors, deadline) as:
+    local size is 1
+    for equation in xors:
+        size is max of [size, (max of equation) + 1]
+    local s is {
+        "up": buffer of size,
+        "flip": buffer of size,
+        "uses": buffer of size,
+        "column": buffer of size,
+        "inconsistent": false,
+        "rank": 0,
+        "complete": true
+    }
+    buf_fill of [s.up, 0, size, -1]
+
+    # XORs of one or two variables need no elimination, however many there are.
+    # What they say can shorten others, so go through all again until only few
+    # are short. The elimination has to do the rest.
+    local left is xors
+    local few is false
+    loop while not few:
+        local short is []
+        local long is []
+        # with no XOR left this still looks at the clock: the deadline may be why
+        for from in range of [0, (len of left) + 1, _XOR_PIECE]:
+            if _xor_late of deadline:
+                s.complete is false
+                return s
+            for equation in left[from:min of [from + _XOR_PIECE, len of left]]:
+                equation is _xor_of_roots of [s, equation]
+                if (len of equation) > 3:
+                    append of [long, equation]
+                elif (len of equation) > 1:
+                    append of [short, equation]
+                elif equation[0] == 1:
+                    s.inconsistent is true
+        few is 16 * (len of short) <= (len of left)
+        if few:
+            left is concat of [short, long]
+        else:
+            for equation in short:
+                # variable 0 stands in for a second one
+                append of [equation, 0]
+                if _xor_join of [s, equation[0], equation[1], equation[2]]:
+                    s.rank += 1
+            left is long
+    if not s.inconsistent:
+        _xor_solve_groups of [left, s, deadline]
+    return s
+
+# What s knows as clauses, up to `room` cells of them, without the units and
+# pairs that a XOR in `known` says already. When a formula has one of the two
+# clauses of a new pair, both come.
+define _xor_result(s, known, room) as:
+    local size is len of s.up
+    local said is buffer of size
+    for equation in known:
+        if (len of equation) <= 3:
+            local pair is concat of [equation[1:], [0]]
+            if (_xor_root of [s, pair[0]]) >> 1 == pair[1]:
+                said[pair[0]] is 1
+            elif (_xor_root of [s, pair[1]]) >> 1 == pair[0]:
+                said[pair[1]] is 1
+    local cells is []
+    local out is {
+        "rank": s.rank,
+        "units": 0,
+        "equivalences": 0,
+        "inconsistent": s.inconsistent,
+        "complete": s.complete,
+        "added": 0
+    }
+    local v is 0
+    loop while v + 1 < size and not s.inconsistent:
+        v += 1
+        if s.up[v] < 0:
+            continue
+        local root is _xor_root of [s, v]
+        local other is root >> 1
+        if other == 0:
+            out.units += 1
+        else:
+            out.equivalences += 1
+        if said[v] == 1:
+            continue
+        if (len of cells) + 6 > room:
+            out.complete is false
+            break
+        local literal is v
+        if (root & 1) == 1:
+            literal is 0 - v
+        local new is [0 - literal, 0]
+        if other != 0:
+            new is [0 - other, literal, 0, other, 0 - literal, 0]
+        for x in new:
+            append of [cells, x]
+            if x == 0:
+                out.added += 1
+    out.clauses is buf_from_list of cells
+    return out
+
+# ---- The whole formula ----
+
+define gf2_simplify(nvars, clauses) as:
+    return gf2_simplify_until of [nvars, clauses, null]
+
+define gf2_simplify_until(nvars, clauses, deadline) as:
+    local found is _xor_detect of [nvars, clauses, deadline]
+    local size is len of clauses
+    local room is max of [0, _XOR_MAX_CELLS - _XOR_SPARE_CELLS - size]
+    local solved is _xor_result of [_xor_classes of [found.xors, deadline], found.xors, room]
+    local out is {"xors": len of found.xors, "covered": found.covered}
+    for name in keys of solved:
+        out[name] is solved[name]
+    out.clauses is clauses
+    if solved.added > 0:
+        local more is len of solved.clauses
+        out.clauses is buffer of (size + more)
+        buf_copy of [clauses, 0, out.clauses, 0, size]
+        buf_copy of [solved.clauses, 0, out.clauses, size, more]
+    return out
