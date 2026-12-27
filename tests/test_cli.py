@@ -12,13 +12,14 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from support import EIGS, ROOT, model_problem, pigeonhole, solve, without_times, write_cnf
+from support import EIGS, ROOT, model_problem, pigeonhole, proof_piece, sanitized, solve, without_times, write_cnf
 
 SOLVERS = ([], ["--cdcl"], ["--scan"], ["--watched"], ["--persistent"])
 SAT = 3, [[1, 2], [-1, 3], [-2, -3]]
@@ -28,6 +29,16 @@ XORS = 3, [[1, 2], [-1, -2], [2, 3], [-2, -3], [1, 3], [-1, -3]]
 # v3 and v4 both equal v1 xor v2, and clauses that are no XOR need them to differ
 MIXED = 5, [[1, 2, -3], [1, -2, 3], [-1, 2, 3], [-1, -2, -3], [1, 2, -4], [1, -2, 4], [-1, 2, 4], [-1, -2, -4],
             [3, 4, 5], [3, 4, -5], [-3, -4, 5], [-3, -4, -5]]
+
+# In a program with this code, checking an old proof takes two seconds longer,
+# on any machine, and says that it ran.
+SLOW_CHECK = """
+right_looks_like_proof is looks_like_proof
+define looks_like_proof(text) as:
+    print of "c slow check"
+    usleep of 2000000
+    return right_looks_like_proof of text
+"""
 
 # A value for every search option, and what shows that the solver used it.
 SEARCH_OPTIONS = {
@@ -69,13 +80,40 @@ class CommandLine(unittest.TestCase):
         self.assertRegex(done.stderr, r"\Aminisat\.eigs: .*\n\Z")
         self.assertIn(reason, done.stderr)
 
-    def altered(self, library, code):
-        """A copy of the program with more code at the end of one library."""
+    def altered(self, file, code):
+        """A copy of the program with more code at the end of one library, or,
+        in minisat.eigs, just before it calls main."""
         shutil.copytree(ROOT / "lib", self.dir / "lib")
         shutil.copy(ROOT / "minisat.eigs", self.dir)
-        with (self.dir / "lib" / library).open("a") as file:
-            file.write(code)
+        if file == "minisat.eigs":
+            path = self.dir / file
+            text = path.read_text()
+            self.assertTrue(text.endswith("\nmain of null\n"))
+            path.write_text(text.removesuffix("main of null\n") + code + "\nmain of null\n")
+        else:
+            with (self.dir / "lib" / file).open("a") as stream:
+                stream.write(code)
         return "minisat.eigs"
+
+    def peak_memory(self, *args):
+        """Run the program, and return its exit status, its stderr and the most
+        memory it held at once (its peak resident set), in bytes."""
+        with tempfile.TemporaryFile(dir=self.dir) as err:
+            child = subprocess.Popen([EIGS, str(ROOT / "minisat.eigs"), *args], cwd=self.dir,
+                                     stdout=subprocess.DEVNULL, stderr=err)
+            began = time.monotonic()
+            # os.wait4 says what the process used; Popen.wait does not
+            pid, status, usage = os.wait4(child.pid, os.WNOHANG)
+            while pid == 0:
+                if time.monotonic() - began > 60:
+                    # not child.kill(), which may reap the process first
+                    os.kill(child.pid, signal.SIGKILL)
+                time.sleep(0.01)
+                pid, status, usage = os.wait4(child.pid, os.WNOHANG)
+            child.returncode = os.waitstatus_to_exitcode(status)
+            err.seek(0)
+            # in kilobytes on Linux, and in bytes on macOS
+            return child.returncode, err.read().decode(), usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
     def solve(self, *args):
         *options, name = args
@@ -275,22 +313,135 @@ define read_text(path, cap) as:
     def test_only_a_proof_is_replaced(self):
         """Every line counts, not only how the file begins."""
         path = self.dir / "old"
-        many = b"1 -2 0\n" * 3000
+        # more than three of the pieces that the file is checked in, a line
+        # longer than one, and the first piece of many alone
+        many, long = b"1 -2 0\n" * 30000, b"2 " * 40000 + b"0\n"
+        self.assertGreater(len(many), 3 * proof_piece())
+        self.assertGreater(len(long), proof_piece())
+        edge = many[:many.index(b"\n", proof_piece()) + 1]
+
+        def short(text):
+            return (len(text), text[:12], text[-12:]) if len(text) > 30 else text
+
         for text in (b"- buy milk\n- only copy\n", b"2024-01-01,5\n", b"1 2 3\n4 5 6\n", b"---\na: 1\n",
-                     b"-----BEGIN PRIVATE KEY-----\nabc\n", b"d is for dog\n", b"12345", b"0",
-                     b"1 0\n\n1 0\n", b"0\n\0", many + b"hello\n" + many, many + b"hello"):
+                     b"-----BEGIN PRIVATE KEY-----\nabc\n", b"d is for dog\n", b"12345", b"0", b"10\n20\n",
+                     b"1 0\n\n1 0\n", b"0\n\0", many + b"hello\n" + many, many + b"hello",
+                     # far beyond the pieces that a check which gave up early would read
+                     many * 100 + b"hello\n",
+                     # almost lines of a proof, whole and cut short
+                     b"01 0\n", b"+1 0\n", b"--1 0\n", b"1 00\n", b"1 0\r\n", b"1 0\r2 0\r", b"1 0 \n", b"1  0\n",
+                     b"1\t0\n", b" 1 0\n", b"1 0\n-0\n", b"1 0\nd\n", b"d1 0\n", b"d  1 0\n", b"d\t1 0\n",
+                     b"dd 1 0\n", b"d d 1 0\n", b"a 1 0\n", b"1 0\nd-1 0\n", b"\xef\xbb\xbf1 0\n",
+                     b"1 0\n0 1", b"1 0\n-0", b"1 0\n00", b"1 0\n01", b"1 0\n--", b"1 0\n--1", b"1 0\n--1 2",
+                     b"1 0\n+", b"1 0\n+1", b"1 0\n+1 2", b"1 0\n1-2", b"1 0\n1  2", b"1 0\n1\t2", b"1 0\n 1",
+                     b"1 0\nd1", b"1 0\nd d", b"1 0\nd d 1", b"1 0\nd  1", b"1 0\nd\t1", b"1 0\ndd", b"1 0\ndd 1",
+                     b"1 0\na", b"1 0\na 1", many + b"0 1", many + b"1  2", many + b"d-1"):
             for formula in "sat.cnf", "unsat.cnf":
-                with self.subTest(text=text[-30:], formula=formula):
+                with self.subTest(text=short(text), formula=formula):
                     path.write_bytes(text)
                     self.check_refused(self.run_cli("--proof", "old", formula), "which does not look like a proof")
                     self.assertEqual(path.read_bytes(), text)
-        # the last line of a proof may be cut short
-        for text in (b"", b"0\n", b"d 1 -2 0\n0\n", b"1 0\nd", b"1 0\nd ", b"1 0\n-", b"1 0\nd 1 -23",
-                     b"1 0\n2 0", many, many + b"d 1 "):
-            with self.subTest(text=text[-30:]):
+        # the last line of a proof may be cut short, a line be longer than a
+        # piece and a literal of either sign have any number of digits, zeros
+        # among them, in a whole line or at the end of a cut one; and the last
+        # piece may hold only the line that was cut short
+        for text in (b"", b"0\n", b"d 1 -2 0\n0\n", b"10 -200 3 0\n", b"1 0\nd", b"1 0\nd ", b"1 0\n-",
+                     b"1 0\n10", b"1 0\n-1", b"1 0\nd 1 -23", b"1 0\n10 -200 3", b"1 0\n2 -305", b"1 0\n2 0",
+                     many, many + b"d 1 ", edge + b"d 1", b"1 0\n" + long + many, many + long + many):
+            with self.subTest(text=short(text)):
                 path.write_bytes(text)
                 self.assertEqual(self.run_cli("--proof", "old", "unsat.cnf").returncode, 20)
                 self.assertNotEqual(path.read_bytes(), text)
+
+    def test_an_old_proof_is_checked_in_pieces(self):
+        """It takes the memory of its text and a little more. Matched whole,
+        this proof needed 87 MB, four times its size."""
+        old = b"1 -2 0\n" * 3000000
+        (self.dir / "old").write_bytes(old)
+        done = self.run_cli("--proof", "old", "unsat.cnf", env={**os.environ, "EIGS_MAX_HEAP": "40000000"})
+        self.assertEqual((done.returncode, done.stderr), (20, ""))
+        self.assertNotEqual((self.dir / "old").read_bytes(), old)
+
+    def test_a_long_line_of_an_old_proof_needs_little_memory(self):
+        """A piece holds a whole line, and is copied a few times. With
+        regex_match, glibc also kept 8 to 16 bytes for every byte of it, and
+        this line of 20 MB, the repro of #170, took 368 MB. It takes less than
+        100 MB now."""
+        if sanitized():
+            self.skipTest("a sanitizer build holds more memory for itself")
+        old = b"1 0\n" + b"1 22 333 " * 2222222 + b"0\n"
+        (self.dir / "old").write_bytes(old)
+        status, stderr, peak = self.peak_memory("--proof", "old", "unsat.cnf")
+        self.assertEqual((status, stderr), (20, ""))
+        self.assertNotEqual((self.dir / "old").read_bytes(), old)
+        self.assertLess(peak, 100000000)
+
+    def test_a_memory_limit_does_not_refuse_an_old_proof(self):
+        """glibc takes a regexec that runs out of memory for no match
+        (EigenScript#3283). With regex_match, this proof needed about 95 MB of
+        address space, and at 60 MB it was refused as no proof. It needs about
+        39 MB now."""
+        if sanitized():
+            self.skipTest("a sanitizer build needs more address space than this")
+        old = b"1 0\n" + b"2 " * 2000000 + b"0\n"
+        (self.dir / "old").write_bytes(old)
+
+        def limit_memory():
+            resource.setrlimit(resource.RLIMIT_AS, (60000000, 60000000))
+        done = self.run_cli("--proof", "old", "unsat.cnf", preexec_fn=limit_memory)
+        self.assertEqual((done.returncode, done.stderr), (20, ""))
+        self.assertNotEqual((self.dir / "old").read_bytes(), old)
+
+    def test_the_time_limit_counts_checking_an_old_proof(self):
+        """The clock starts before the arguments are checked, the old proof
+        among them. It used to start after them, so that the limit came on top
+        of the check, which nothing interrupts."""
+        for options in [], ["--gf2"]:
+            with self.subTest(options=options):
+                (self.dir / "old").write_bytes(b"1 -2 0\n" * 3000000)
+                done = self.run_cli(*options, "--time-limit", "0.01", "--proof", "old", "hard.cnf")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                # neither --gf2 nor the search began, so there are no counters,
+                # and the time printed counts from the same start as the limit
+                self.assertNotRegex(done.stdout, r"(?m)^c gf2:")
+                self.assertRegex(done.stdout, r"(?m)^c cdcl: seconds=\S+$")
+                self.assertGreaterEqual(float(re.search(r"(?m)^c cdcl: seconds=(\S+)$", done.stdout)[1]), 0.01)
+                self.assertTrue(done.stdout.endswith("\nc stopped: time limit\ns UNKNOWN\n"), done.stdout)
+
+    def test_the_search_gets_the_time_the_check_leaves(self):
+        """A check of an old proof that takes part of the time limit leaves the
+        rest to the search."""
+        program = self.altered("minisat.eigs", SLOW_CHECK)
+        (self.dir / "old").write_bytes(b"1 -2 0\n")
+        began = time.monotonic()
+        done = self.run_cli("--time-limit", "3", "--proof", "old", "hard.cnf", program=program)
+        wall = time.monotonic() - began
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertRegex(done.stdout, r"(?m)^c slow check$")
+        found = re.search(r"(?m)^c cdcl: decisions=[1-9][0-9]* .* seconds=(\S+)$", done.stdout)
+        self.assertIsNotNone(found, done.stdout)
+        # 3 and a little; 5 if the search had the whole limit after the check
+        self.assertLess(float(found[1]), 4, done.stdout)
+        self.assertLess(wall, 4, done.stdout)
+        self.assertTrue(done.stdout.endswith("\nc stopped: time limit\ns UNKNOWN\n"), done.stdout)
+
+    def test_the_times_of_a_run_with_an_old_proof(self):
+        """read_seconds counts only the reading of the formula, not the check
+        of an old proof, which takes most of these runs. The times of the
+        search and of --gf2 count from the start, the check included."""
+        for options in [], ["--gf2"]:
+            with self.subTest(options=options):
+                (self.dir / "old").write_bytes(b"1 -2 0\n" * 3000000)
+                began = time.monotonic()
+                done = self.run_cli(*options, "--proof", "old", "unsat.cnf")
+                wall = time.monotonic() - began
+                self.assertEqual(done.returncode, 20, done.stderr)
+                read = float(re.search(r"(?m)^c vars=.* read_seconds=(\S+)$", done.stdout)[1])
+                times = [float(t) for t in re.findall(r"(?m)^c (?:cdcl|gf2):.* seconds=(\S+)$", done.stdout)]
+                self.assertEqual(len(times), 1 + len(options), done.stdout)
+                for total in times:
+                    self.assertGreater(total, wall / 3, (wall, done.stdout))
+                    self.assertLess(read, total / 2, done.stdout)
 
     def test_a_mistake_leaves_the_last_proof(self):
         """A mistake that shows before the search begins does not cost a proof
@@ -435,6 +586,9 @@ define cdcl_result(session) as:
         seconds = float(re.search(r"(?m)^c cdcl: .* seconds=(\S+)$", done.stdout)[1])
         self.assertGreaterEqual(seconds, 4)
         self.assertLess(seconds, 5.9)
+        # and read_seconds counts those two seconds of waiting
+        read = float(re.search(r"(?m)^c vars=.* read_seconds=(\S+)$", done.stdout)[1])
+        self.assertGreater(read, 1, done.stdout)
         # The limit holds before the search as well.
         write_cnf(self.dir / "large.cnf", 40000, [[v, v + 20000] for v in range(1, 20001)])
         self.assertRegex(self.solve("--gf2", "--time-limit", "20", "large.cnf").out, "(?m)^c gf2:.* complete=true ")
@@ -445,8 +599,10 @@ define cdcl_result(session) as:
             self.assertNotIn("c gf2:", answer.out)
 
     def test_time_for_gf2(self):
-        """The elimination gets half of the time that is left after reading."""
-        program = self.altered("xor.eigs", """
+        """The elimination gets half of the time that is left after reading the
+        formula, which takes two seconds here, or after checking an old proof,
+        which takes as long."""
+        program = self.altered("minisat.eigs", SLOW_CHECK + """
 right_simplify is gf2_simplify_until
 define gf2_simplify_until(nvars, clauses, deadline) as:
     if deadline != null:
@@ -456,10 +612,15 @@ define gf2_simplify_until(nvars, clauses, deadline) as:
 """)
         self.assertIn("\nc left: null\n", self.run_cli("--gf2", "sat.cnf", program=program).stdout)
         with subprocess.Popen("sleep 2; cat sat.cnf", shell=True, cwd=self.dir, stdout=subprocess.PIPE) as late:
-            done = self.run_cli("--gf2", "--time-limit", "10", "-", program=program, stdin=late.stdout)
-        left = float(re.search(r"(?m)^c left: (\S+)$", done.stdout)[1])
-        # 4000 on a fast machine; 3000 would be half of the whole limit
-        self.assertTrue(3100 < left < 4100, left)
+            reading = self.run_cli("--gf2", "--time-limit", "10", "-", program=program, stdin=late.stdout)
+        (self.dir / "old").write_bytes(b"1 -2 0\n")
+        checking = self.run_cli("--gf2", "--time-limit", "10", "--proof", "old", "sat.cnf", program=program)
+        self.assertRegex(checking.stdout, r"(?m)^c slow check$")
+        for done in reading, checking:
+            left = float(re.search(r"(?m)^c left: (\S+)$", done.stdout)[1])
+            # 4000 on a fast machine; 3000 would be half of the whole limit,
+            # and 5000 half of the limit counted from after the check
+            self.assertTrue(3100 < left < 4100, (left, done.stdout))
 
     def test_gf2_leaves_the_search_room(self):
         """What --gf2 adds stays in the formula, so it fills the clause storage

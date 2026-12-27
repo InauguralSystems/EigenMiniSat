@@ -8,7 +8,7 @@ what the interpreter does.
 --eigenscript one of EigenScript, built: the native program links its runtime,
 and the interpreter in it is the reference. Every command line runs in both.
 Standard output, except for the times in it, standard error, the exit status
-and the proof must be the same.
+and the proof, or the file it would replace, must be the same.
 """
 import argparse
 import os
@@ -57,6 +57,23 @@ OPTIONS = (
 )
 BASELINES = ["--scan", "--model"], ["--watched", "--model"], ["--persistent", "--model"]
 SIMPLE = str(ROOT / "tests/fixtures/simple_sat.cnf")
+UNSAT = str(ROOT / "tests/fixtures/pigeonhole_3_2.cnf")
+# Files that are there before a command line that names them runs: --proof
+# replaces only one that looks like a proof. The last three are larger than the
+# pieces in which the check matches a file: a proof, a word in a middle piece,
+# and a line longer than a piece between others.
+OLD_FILES = {
+    "proof.drat": b"1 -2 0\nd 1 -2 0\n0\n",
+    "cut.drat": b"1 -2 0\nd 1 -",
+    "bad-cut.drat": b"1 -2 0\n0 1",
+    "first-line-cut.drat": b"1 -2",
+    "notes.txt": b"- buy milk\n",
+    "zero-byte.drat": b"1 0\n\0",
+    "accent.txt": "\u00e9 0\n".encode(),
+    "pieces.drat": b"1 -2 0\n" * 20000 + b"d 1 -2 0\n" * 20000 + b"0\n",
+    "late-word.drat": b"1 -2 0\n" * 20000 + b"x 0\n" + b"1 -2 0\n" * 20000,
+    "long-line.drat": b"1 0\n" * 20000 + b"2 " * 40000 + b"0\n" + b"1 0\n" * 20000,
+}
 WITHOUT_ANSWER = (
     [], ["--help"], ["--version"], ["--bogus"], ["missing.cnf"], [str(ROOT / "minisat.eigs")],
     ["--conflict-limit", "x", SIMPLE], ["--restart-first", "0", SIMPLE], ["--proof", "/no/such", SIMPLE],
@@ -66,15 +83,18 @@ WITHOUT_ANSWER = (
 def command_lines():
     lines = [[*options, str(ROOT / f.path)] for f in MANIFEST
              for options in (*OPTIONS, *(BASELINES if f.name not in ONLY_CDCL else ()))]
-    return lines + [list(line) for line in WITHOUT_ANSWER]
+    old = [["--proof", name, formula] for name in OLD_FILES for formula in (SIMPLE, UNSAT)]
+    return lines + old + [list(line) for line in WITHOUT_ANSWER]
 
 
 def behaviour(program, line):
     with tempfile.TemporaryDirectory(prefix="eigenminisat-aot-") as directory:
+        for name in OLD_FILES.keys() & set(line):
+            Path(directory, name).write_bytes(OLD_FILES[name])
         done = subprocess.run([*program, *line], cwd=directory, capture_output=True, text=True, timeout=300)
-        proof = Path(directory, "proof")
-        return (done.returncode, without_times(done.stdout), done.stderr,
-                proof.read_text() if proof.exists() else None)
+        files = {name: Path(directory, name).read_bytes() for name in ("proof", *OLD_FILES)
+                 if Path(directory, name).exists()}
+        return done.returncode, without_times(done.stdout), done.stderr, files
 
 
 def compare(interpreted, native, lines):
@@ -86,7 +106,7 @@ def compare(interpreted, native, lines):
             if want != got:
                 different.append(line)
                 print("DIFFERENT:", *line)
-                for name, a, b in zip(("exit status", "stdout", "stderr", "proof"), want, got):
+                for name, a, b in zip(("exit status", "stdout", "stderr", "files"), want, got):
                     if a != b:
                         print(f"  {name}\n    interpreted: {a!r:.600}\n    native:      {b!r:.600}")
     return different

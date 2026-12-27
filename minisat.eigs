@@ -21,6 +21,10 @@ PROGRESS is 5
 # as many as every solver takes
 MAX_VARS is 4999999
 
+# every piece of a text that looks_like_proof matches at once, but the last,
+# holds more than this many bytes
+PROOF_PIECE is 65536
+
 SOLVERS is {
     "--cdcl": "cdcl",
     "--scan": "scan",
@@ -226,16 +230,20 @@ define real_path(path) as:
         return null
 
 # Whether every line of a file is one of a proof: perhaps "d ", then literals,
-# then 0. The last may be cut short, as a full disk leaves it, but not when it
-# is the only one: that could be any number. Pieces keep the matcher's memory
-# small, and it takes no text with a zero byte.
+# each followed by one space, then 0. The last may be cut short, as a full disk
+# leaves it, but not when it is the only one: that could be any number. The
+# text is matched in pieces, each to the first newline at least PROOF_PIECE
+# bytes from its start or else to the end, so that the copies stay small unless
+# a line is long. regex_find asks for the whole match only; regex_match would
+# ask for the groups too, and then takes ten times as long and 8 to 16 bytes
+# for every byte of the piece. Neither takes a text with a zero byte.
 define looks_like_proof(text) as:
     if contains of [text, "\0"]:
         return false
     local start is 0
     local size is len of text
     loop while start < size:
-        local end is index_of of [text, "\n", min of [start + 4096, size]]
+        local end is index_of of [text, "\n", min of [start + PROOF_PIECE, size]]
         local tail is ""
         if end < 0:
             end is size
@@ -243,7 +251,7 @@ define looks_like_proof(text) as:
                 tail is "(d|(d )?(-?[1-9][0-9]* )*(-|0|-?[1-9][0-9]*)?)?"
         else:
             end is end + 1
-        if (regex_match of [text[start:end], "^((d )?(-?[1-9][0-9]* )*0\n)*" + tail + "$"]) == []:
+        if (regex_find of [text[start:end], "^((d )?(-?[1-9][0-9]* )*0\n)*" + tail + "$"]) == []:
             return false
         start is end
     return true
@@ -464,10 +472,10 @@ define print_model(model) as:
         line is "v"
     print of f"{line} 0"
 
-define solve_formula(cfg) as:
-    local started is monotonic_ms of null
+define solve_formula(cfg, started) as:
+    local reading is monotonic_ms of null
     local cnf is read_formula of cfg.path
-    comment of [cfg, f"vars={cnf.nvars} clauses={cnf.nclauses} read_seconds={seconds_since of started}"]
+    comment of [cfg, f"vars={cnf.nvars} clauses={cnf.nclauses} read_seconds={seconds_since of reading}"]
     if cnf.nvars > MAX_VARS:
         die of f"{cnf.nvars} variables; at most {MAX_VARS} are supported"
     local clauses is cnf.clauses
@@ -528,11 +536,13 @@ define solve_formula(cfg) as:
     exit of 0
 
 define main() as:
+    # The time limit counts from here: checking an old proof takes time too.
+    local started is monotonic_ms of null
     try:
         local cfg is read_arguments of (args of null)
         check_arguments of cfg
         if cfg.bench == null:
-            solve_formula of cfg
+            solve_formula of [cfg, started]
         elif cfg.bench == "--corpus-bench":
             run_corpus_benchmarks of cfg.manifest
         else:

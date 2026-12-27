@@ -5,10 +5,8 @@ import subprocess
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
-from check_speed import RUNS, Run, command, problem
-from support import EIGS, ROOT
+from check_speed import RUNS, Run, command, prepare, problem
 
 
 class Problem(unittest.TestCase):
@@ -35,11 +33,8 @@ class Problem(unittest.TestCase):
         takes the options of every run and needs the conflicts written there."""
         def conflicts(run):
             with tempfile.TemporaryDirectory(prefix="eigenminisat-speed-") as directory:
-                cnf = Path(directory, "formula.cnf")
-                with cnf.open("w") as out:
-                    subprocess.run([EIGS, str(ROOT / "benchmarks/dump_cnf.eigs"), *run.formula.split()],
-                                   stdout=out, check=True, timeout=120)
-                done = subprocess.run(command(run, cnf), capture_output=True, text=True, timeout=120)
+                done = subprocess.run(command(run, prepare(run, directory)), capture_output=True, text=True,
+                                      timeout=120)
             found = re.search(r"(?m)^c cdcl: .* conflicts=(\d+)", done.stdout)
             return done.returncode in (0, 10, 20), done.stderr, found and int(found[1])
         with ThreadPoolExecutor() as pool:

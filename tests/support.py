@@ -62,6 +62,21 @@ def solve(args, cnf, timeout=120):
     return Answer(status, model or None, counters, done.stdout, done.stderr, done.returncode)
 
 
+def proof_piece():
+    """PROOF_PIECE in minisat.eigs, so that tests can make old proofs that the
+    check takes in several pieces."""
+    found = re.search(r"(?m)^PROOF_PIECE is (\d+)$", (ROOT / "minisat.eigs").read_text())
+    if found is None:
+        raise LookupError(f"{ROOT / 'minisat.eigs'} has no line 'PROOF_PIECE is N'")
+    return int(found.group(1))
+
+
+def sanitized():
+    """Whether the interpreter is a sanitizer build, which cannot run under a
+    limit on its address space."""
+    return re.search(rb"__(asan|tsan|ubsan)_", Path(EIGS).read_bytes()) is not None
+
+
 def without_times(output):
     """The part of the output that must be the same in every run: no times, and
     no progress lines, which only a run that takes long enough prints."""
