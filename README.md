@@ -20,11 +20,11 @@ deletion of learnt clauses by glue, incremental solving under assumptions. See
 
 ## Getting started
 
-You need EigenScript 0.49.1 or later in the 0.x series, built from source with a
+You need EigenScript 0.49.2 or later in the 0.x series, built from source with a
 C compiler and make. EigenMiniSat is tested on Linux.
 
 ```bash
-git clone --branch v0.49.1 https://github.com/InauguralSystems/EigenScript.git
+git clone --branch v0.49.2 https://github.com/InauguralSystems/EigenScript.git
 make -C EigenScript
 export PATH="$PWD/EigenScript/src:$PATH"
 
