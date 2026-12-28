@@ -41,7 +41,7 @@ jobs:
 
       - name: Build EigenScript
         run: |
-          git clone --branch v0.49.1 --depth 1 https://github.com/InauguralSystems/EigenScript.git /tmp/eigenscript
+          git clone --branch v0.49.2 --depth 1 https://github.com/InauguralSystems/EigenScript.git /tmp/eigenscript
           make -C /tmp/eigenscript -j"$(nproc)" build
           echo "/tmp/eigenscript/src" >> $GITHUB_PATH
 
