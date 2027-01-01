@@ -16,7 +16,6 @@ import sys
 import tempfile
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from support import EIGS, ROOT, model_problem, pigeonhole, proof_piece, sanitized, solve, without_times, write_cnf
@@ -545,11 +544,11 @@ define cdcl_result(session) as:
         or the literals of a clause."""
         many = 1000001, [list(range(1, 1000002)), [-1], [-2]]
         write_cnf(self.dir / "many.cnf", *many)
-        with ThreadPoolExecutor() as pool:
-            answers = pool.map(lambda solver: self.solve(*solver, "--model", "many.cnf"), SOLVERS[1:])
-            for solver, answer in zip(SOLVERS[1:], answers):
-                with self.subTest(solver=solver):
-                    self.assertEqual((answer.status, model_problem(*many, answer.model)), ("SAT", None))
+        # Four concurrent million-variable searches can spend the timeout paging.
+        for solver in SOLVERS[1:]:
+            with self.subTest(solver=solver):
+                answer = self.solve(*solver, "--model", "many.cnf")
+                self.assertEqual((answer.status, model_problem(*many, answer.model)), ("SAT", None))
 
     def test_too_many_variables(self):
         for nvars in 5000000, 20000000:
